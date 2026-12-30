@@ -66,6 +66,8 @@ pub enum Ev {
     Active(isize, bool),
     /// The shell hook: code and window.
     Shell(u32, isize),
+    /// Windhawk MacOS Minimize Animation asked to reveal the bar on this `show` window for `hold_ms`.
+    Reveal(isize, u64),
     Clipboard,
     Settings(u32),
     Display,
@@ -144,7 +146,7 @@ thread_local! {
     static HIGH: Cell<u16> = const { Cell::new(0) };
     static CALLED: Cell<bool> = const { Cell::new(false) };
     static WATCHED: Cell<isize> = const { Cell::new(0) };
-    static IDS: Cell<[u32; 3]> = const { Cell::new([0; 3]) };
+    static IDS: Cell<[u32; 5]> = const { Cell::new([0; 5]) };
     /// Tells us about the keyboard on the screen while we want it there.
     static PANE: RefCell<Option<(IFrameworkInputPane, u32)>> = const { RefCell::new(None) };
 }
@@ -201,7 +203,7 @@ pub fn text_cursor(on: bool) {
 }
 
 fn call_message() -> u32 {
-    unsafe { RegisterWindowMessageW(w!("SmoothShellCall")) }
+    unsafe { RegisterWindowMessageW(w!("VelvetShellCall")) }
 }
 
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -213,7 +215,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             let _ = ClientToScreen(h, &mut p);
             (p.x, p.y)
         };
-        let [shell, explorer, call] = IDS.get();
+        let [shell, explorer, call, genie_lookup, genie_reveal] = IDS.get();
         match m {
             WM_MOUSEMOVE => {
                 let_click_take_front(h);
@@ -386,6 +388,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             STRIP => push(Ev::Shell(4, 0)),
             _ if m == shell && shell != 0 => push(Ev::Shell(w.0 as u32, l.0)),
             _ if m == explorer && explorer != 0 => push(Ev::Explorer),
+            _ if m == genie_lookup && genie_lookup != 0 => return LRESULT(genie_point(w.0 as isize)),
+            _ if m == genie_reveal && genie_reveal != 0 => push(Ev::Reveal(me, (w.0 as u64).min(5000))),
             _ if m == call && call != 0 => push(Ev::Call(if w.0 == Call::Quit as usize { Call::Quit } else { Call::Show })),
             _ => return DefWindowProcW(h, m, w, l),
         }
@@ -393,15 +397,21 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
     }
 }
 
-pub const CLASS: PCWSTR = w!("SmoothShell");
-const HOST: PCWSTR = w!("SmoothShellHost");
+pub const CLASS: PCWSTR = w!("VelvetShell");
+const HOST: PCWSTR = w!("VelvetShellHost");
 /// GUID_ENERGY_SAVER_STATUS of winnt.h: off, on, or on and strict.
 const ENERGY_SAVER: GUID = GUID::from_u128(0x550e8400_e29b_41d4_a716_446655440000);
 
 pub fn register() -> Result<()> {
     unsafe {
         let hi = GetModuleHandleW(None)?;
-        IDS.set([RegisterWindowMessageW(w!("SHELLHOOK")), RegisterWindowMessageW(w!("TaskbarCreated")), call_message()]);
+        IDS.set([
+            RegisterWindowMessageW(w!("SHELLHOOK")),
+            RegisterWindowMessageW(w!("TaskbarCreated")),
+            call_message(),
+            RegisterWindowMessageW(w!("WinMac.Dock.GenieLookup.v3")),
+            RegisterWindowMessageW(w!("WinMac.Dock.GenieReveal.v1")),
+        ]);
         for name in [CLASS, HOST] {
             let wc = WNDCLASSW { style: CS_DBLCLKS, lpfnWndProc: Some(proc), hInstance: hi.into(), lpszClassName: name, hCursor: LoadCursorW(None, IDC_ARROW)?, ..Default::default() };
             if RegisterClassW(&wc) == 0 {
@@ -421,6 +431,41 @@ static ICONS: Mutex<Vec<(isize, [i16; 4])>> = Mutex::new(vec![]);
 /// Let Windows aim its own animation at the icons on the bar.
 pub fn aim(at: Vec<(isize, [i16; 4])>) {
     *ICONS.lock().unwrap_or_else(|e| e.into_inner()) = at;
+}
+fn pack_point(x: i16, y: i16) -> isize {
+    ((x as u16 as u32) | ((y as u16 as u32) << 16)) as isize
+}
+/// Answer `WinMac.Dock.GenieLookup.v3` with the packed center of `target`'s bar icon.
+fn genie_point(target: isize) -> isize {
+    let all = ICONS.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((_, r)) = all.iter().find(|i| (i.0 as u32) == (target as u32)) else { return 0 };
+    pack_point(((r[0] as i32 + r[2] as i32) / 2) as i16, ((r[1] as i32 + r[3] as i32) / 2) as i16)
+}
+/// Publish `WinMac.Dock.Genie*` properties so Windhawk MacOS Minimize Animation targets Smooth.
+pub fn set_genie(win: isize, edge: smooth_core::config::Edge, center: (i16, i16), icon_px: i32) {
+    use smooth_core::config::Edge;
+    let code = match edge {
+        Edge::Bottom => 1isize,
+        Edge::Left => 2,
+        Edge::Right => 3,
+        Edge::Top => 4,
+    };
+    let h = hwnd(win);
+    unsafe {
+        let _ = SetPropW(h, w!("WinMac.Dock.GenieEdge.v2"), Some(HANDLE(code as *mut _)));
+        let _ = SetPropW(h, w!("WinMac.Dock.GenieCenter.v2"), Some(HANDLE(pack_point(center.0, center.1) as *mut _)));
+        let _ = SetPropW(h, w!("WinMac.Dock.GenieIconPixels.v2"), Some(HANDLE(icon_px.clamp(0, 256) as isize as *mut _)));
+        let _ = SetPropW(h, w!("WinMac.Dock.GenieLookup.v3"), Some(HANDLE(1isize as *mut _)));
+    }
+}
+/// Remove `WinMac.Dock.Genie*` properties from `win`.
+pub fn clear_genie(win: isize) {
+    let h = hwnd(win);
+    unsafe {
+        for name in [w!("WinMac.Dock.GenieEdge.v2"), w!("WinMac.Dock.GenieCenter.v2"), w!("WinMac.Dock.GenieIconPixels.v2"), w!("WinMac.Dock.GenieLookup.v3")] {
+            let _ = RemovePropW(h, name);
+        }
+    }
 }
 /// What Windows hands over when it asks. The numbers are short ones, whatever the documentation of `SHELLHOOKINFO` says: a
 /// `RECT` would write over what lies behind it.
@@ -469,7 +514,7 @@ fn listen(host: isize) -> bool {
     smooth_platform::util::thread("shell hook", move || unsafe {
         IDS.set(ids);
         let Ok(hi) = GetModuleHandleW(None) else { return };
-        let name = w!("SmoothShellHook");
+        let name = w!("VelvetShellHook");
         let wc = WNDCLASSW { lpfnWndProc: Some(listener), hInstance: hi.into(), lpszClassName: name, ..Default::default() };
         RegisterClassW(&wc);
         let Ok(h) = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, name, None, WS_POPUP, 0, 0, 0, 0, None, None, Some(hi.into()), None) else { return };
@@ -762,13 +807,22 @@ mod tests {
         };
         assert_eq!((ask(10), ask(20)), ((true, icon), (false, [1, 2, 3, 4])));
         // What is not sent by Windows is not touched, wherever it points to.
-        IDS.set([0xc123, 0, 0]);
+        IDS.set([0xc123, 0, 0, 0, 0]);
         let mut q = MinRect { window: 10, rect: [0; 4] };
         for l in [0, 8, &raw mut q as isize] {
             let done = unsafe { listener(HWND::default(), 0xc123, WPARAM(HSHELL_GETMINRECT as usize), LPARAM(l)) };
             assert_eq!((done.0, q.rect), (0, [0; 4]));
         }
-        IDS.set([0; 3]);
+        IDS.set([0; 5]);
+        aim(vec![]);
+    }
+    #[test]
+    fn genie_lookup_packs_signed_monitor_centers() {
+        aim(vec![(42, [-100, 1000, -60, 1040])]);
+        let packed = genie_point(42) as u32;
+        assert_eq!((packed & 0xffff) as u16 as i16, -80);
+        assert_eq!(((packed >> 16) & 0xffff) as u16 as i16, 1020);
+        assert_eq!(genie_point(99), 0);
         aim(vec![]);
     }
     #[test]

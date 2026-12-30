@@ -949,6 +949,9 @@ impl App {
                 }
             }
             Slide::Distance => self.set(|c| c.bar.distance = (Bar::DISTANCE_MAX * v).round()),
+            Slide::ShowSpeed => self.set(|c| c.bar.show_speed = ((Bar::HIDE_SPEED_MIN + (Bar::HIDE_SPEED_MAX - Bar::HIDE_SPEED_MIN) * v) / 10.0).round() * 10.0),
+            Slide::HideSpeed => self.set(|c| c.bar.hide_speed = ((Bar::HIDE_SPEED_MIN + (Bar::HIDE_SPEED_MAX - Bar::HIDE_SPEED_MIN) * v) / 10.0).round() * 10.0),
+            Slide::BarHeight => self.set(|c| c.bar.height = (Bar::HEIGHT_MIN + (Bar::HEIGHT_MAX - Bar::HEIGHT_MIN) * v).round()),
             // The slider itself would be another one in the middle of being dragged.
             Slide::Size => {
                 self.st.size = Some(General::size_at(v));
@@ -960,6 +963,7 @@ impl App {
             Slide::Shadows => self.set(|c| c.look.shadows = (v * 20.0).round() * 5.0),
             Slide::Corners => self.set(|c| c.look.corners = (v * 20.0).round() * 5.0),
             Slide::IconSize => self.set(|c| c.bar.icon_size = (Bar::ICON_SIZE_MIN + (Bar::ICON_SIZE_MAX - Bar::ICON_SIZE_MIN) * v).round()),
+            Slide::ButtonWidth => self.set(|c| c.bar.button_width = (Bar::BUTTON_WIDTH_MIN + (Bar::BUTTON_WIDTH_MAX - Bar::BUTTON_WIDTH_MIN) * v).round()),
         }
     }
     fn slide_end(&mut self, s: &Slide) {
@@ -968,8 +972,8 @@ impl App {
             (Slide::Seek, Some(t)) => {
                 let _ = self.to.media.send(smooth_platform::media::Cmd::Seek(t.position));
             }
-            // And so are the windows that end above the bar.
-            (Slide::Distance | Slide::Size, _) => self.later(Tick::Settled, 300),
+            // And so are the windows that end above the bar, and the icon cache resolution.
+            (Slide::Distance | Slide::Size | Slide::BarHeight | Slide::IconSize | Slide::ButtonWidth, _) => self.later(Tick::Settled, 300),
             (Slide::Volume, _) if self.st.cfg.quick.chime => {
                 let _ = self.to.audio.send(audio::Cmd::Chime);
             }

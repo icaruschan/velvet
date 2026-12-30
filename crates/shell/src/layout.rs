@@ -13,7 +13,7 @@ pub const GAP: f32 = 8.0;
 const MARGIN: f32 = 8.0;
 /// How deep the strip is that is kept free for the bar.
 pub fn strip(st: &State) -> f32 {
-    st.cfg.bar.distance + bar::PILL_H + 4.0
+    st.cfg.bar.distance + st.cfg.bar.pill_height() + 4.0
 }
 
 /// Are there apps the bar of a screen has no room for?
@@ -54,13 +54,14 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
         items.retain(|i| i.kind != Island::Pill);
     }
     // The apps take what the others leave.
-    let always = if bar.recycle_bin { 2.0 } else { 1.0 } * bar::SLOT;
+    let slot = bar.slot_width();
+    let always = if bar.recycle_bin { 2.0 } else { 1.0 } * slot;
     let owner = grown.map(|(i, _)| i);
     let (n, titles) = (st.tasks_on(ctx.monitor).len(), bar::titles(st, *ctx).1);
     loop {
         let others: f32 = items.iter().filter(|i| i.kind != Island::Apps).map(|i| i.w + GAP).sum();
         let (least, room) = (10.0 + always, width - margin * 2.0 - others - titles);
-        ctx.apps = fit_apps(n, bar::SLOT, least, room);
+        ctx.apps = fit_apps(n, slot, least, room);
         if ctx.apps >= n.min(4) && room >= least {
             break;
         }
@@ -91,14 +92,15 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
         placed = grow(&placed, i, s.0, hold, width, GAP, margin);
     }
     let place = |p: Placed<Island>| {
-        let rest = if p.kind == Island::Pill { bar::PILL_H } else { bar::H };
+        let pill_h = bar.pill_height();
+        let rest = if p.kind == Island::Pill { pill_h } else { bar.height };
         let deep = match grown {
             Some((i, s)) if i == p.kind => s.1,
             _ if p.kind == Island::Pill && !edge.upright() => bar::pill_height(st, ctx.monitor),
             _ => rest,
         };
         // Panels grow away from the edge.
-        (p.kind, edge.place((ctx.w, ctx.h), Seat { at: p.x, len: p.w, off: margin + (bar::PILL_H - rest) / 2.0, deep }))
+        (p.kind, edge.place((ctx.w, ctx.h), Seat { at: p.x, len: p.w, off: margin + (pill_h - rest) / 2.0, deep }))
     };
     let mut out: Vec<_> = placed.into_iter().map(place).collect();
     if edge.upright() && !st.pill_away(ctx.monitor) {
@@ -132,7 +134,7 @@ fn lay_pill(st: &State, sh: &Shared, ctx: Ctx, all: &mut Vec<(Island, Rect)>) {
 
 /// How far from the edge a floating panel starts. Keeps the whole row clear, even when a notification makes the pill taller.
 fn inset(st: &State, monitor: isize) -> f32 {
-    let pill = if st.cfg.bar.edge.upright() { bar::PILL_H } else { bar::pill_height(st, monitor) };
+    let pill = if st.cfg.bar.edge.upright() { st.cfg.bar.pill_height() } else { bar::pill_height(st, monitor) };
     st.cfg.bar.distance + pill + if st.cfg.bar.magnify { 16.0 } else { 10.0 }
 }
 /// How tall a panel of an island can be.
@@ -214,7 +216,7 @@ pub fn popover(st: &State, ctx: Ctx, from: Rect, size: (f32, f32)) -> Rect {
 pub fn above(st: &State, ctx: Ctx, from: Rect, s: (f32, f32), gap: f32) -> Rect {
     let (edge, screen) = (st.cfg.bar.edge, (ctx.w, ctx.h));
     let (from, (len, deep)) = (edge.seat(screen, from), edge.turn(s));
-    let off = from.far().max(st.cfg.bar.distance + bar::PILL_H - 3.0) + gap;
+    let off = from.far().max(st.cfg.bar.distance + st.cfg.bar.pill_height() - 3.0) + gap;
     within(ctx, edge.place(screen, Seat { at: from.middle() - len / 2.0, len, off, deep }))
 }
 /// A menu at a point: beside the pointer, where one reads on, or next to the bar, never off the screen.

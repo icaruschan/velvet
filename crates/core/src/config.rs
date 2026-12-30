@@ -137,6 +137,10 @@ choice!(
     /// The thin line around the glass.
     Border { Normal, Clear, Off }
 );
+choice!(
+    /// Which windows trigger `Hide::Covered`.
+    HideWhen { Touching, Maximized }
+);
 choice!(Theme { Dark, Light, Auto });
 choice!(
     /// Whether things move: as Windows is told to, in any case, or not at all.
@@ -485,6 +489,18 @@ pub struct Bar {
     /// Open panels beside the bar without moving its islands.
     pub floating_panels: bool,
     pub hide: Hide,
+    /// When `hide` is `Covered`, whether any touching window hides the bar or only maximised ones.
+    pub hide_when: HideWhen,
+    /// When `hide` is `Covered`, only consider the foreground window.
+    pub hide_active_only: bool,
+    /// App IDs, paths or exe names ignored when deciding `Hide::Covered`.
+    pub hide_excluded: Vec<String>,
+    /// Bar reveal speed in percent (100 = default).
+    pub show_speed: f32,
+    /// Bar hide speed in percent (100 = default).
+    pub hide_speed: f32,
+    /// Publish `WinMac.Dock.Genie*` properties so Windhawk MacOS Minimize Animation targets Smooth's icons.
+    pub genie: bool,
     /// The edge lights up under the pointer that calls the bar.
     pub edge_glow: bool,
     /// A thin line stays at the edge while the bar is hidden.
@@ -495,9 +511,13 @@ pub struct Bar {
     pub reserve_space: bool,
     /// How far the bar is from the edge of the screen, in units of the interface.
     pub distance: f32,
+    /// Height of the bar's islands (or width when placed on a side edge), in device-independent pixels.
+    pub height: f32,
     pub backing: Backing,
     /// App icon size in device-independent pixels.
     pub icon_size: f32,
+    /// Width of each app button slot along the bar, in device-independent pixels.
+    pub button_width: f32,
     pub magnify: bool,
     /// How many times its size an icon has under the pointer.
     pub growth: f32,
@@ -765,9 +785,15 @@ impl Bar {
         }
         self.tray_hidden.retain(|k| !self.tray_pins.contains(k));
         self.distance = if self.distance.is_finite() { self.distance.clamp(0.0, Bar::DISTANCE_MAX).round() } else { 8.0 };
+        self.height = if self.height.is_finite() { self.height.clamp(Bar::HEIGHT_MIN, Bar::HEIGHT_MAX).round() } else { 40.0 };
+        self.show_speed = if self.show_speed.is_finite() { self.show_speed.clamp(Bar::HIDE_SPEED_MIN, Bar::HIDE_SPEED_MAX).round() } else { 100.0 };
+        self.hide_speed = if self.hide_speed.is_finite() { self.hide_speed.clamp(Bar::HIDE_SPEED_MIN, Bar::HIDE_SPEED_MAX).round() } else { 100.0 };
+        let mut seen_ex = std::collections::HashSet::new();
+        self.hide_excluded = self.hide_excluded.iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty() && seen_ex.insert(s.to_lowercase())).collect();
         self.growth = if self.growth.is_finite() { self.growth.clamp(Bar::GROWTH_MIN, Bar::GROWTH_MAX) } else { 1.4 };
         self.recent = self.recent.min(Bar::RECENT_MAX);
         self.icon_size = if self.icon_size.is_finite() { self.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
+        self.button_width = if self.button_width.is_finite() { self.button_width.clamp(Bar::BUTTON_WIDTH_MIN, Bar::BUTTON_WIDTH_MAX).round() } else { 42.0 };
     }
 }
 
@@ -823,8 +849,14 @@ impl Profile {
 
 impl Bar {
     pub const DISTANCE_MAX: f32 = 24.0;
+    pub const HEIGHT_MIN: f32 = 28.0;
+    pub const HEIGHT_MAX: f32 = 64.0;
+    pub const HIDE_SPEED_MIN: f32 = 50.0;
+    pub const HIDE_SPEED_MAX: f32 = 300.0;
     pub const ICON_SIZE_MIN: f32 = 16.0;
-    pub const ICON_SIZE_MAX: f32 = 32.0;
+    pub const ICON_SIZE_MAX: f32 = 48.0;
+    pub const BUTTON_WIDTH_MIN: f32 = 28.0;
+    pub const BUTTON_WIDTH_MAX: f32 = 64.0;
     pub const GROWTH_MIN: f32 = 1.1;
     pub const GROWTH_MAX: f32 = 1.8;
     pub const RECENT_MAX: u8 = 5;
@@ -834,9 +866,38 @@ impl Bar {
     pub fn floats(&self) -> bool {
         self.floating_panels || self.edge.upright()
     }
+    /// Height of the pill at rest (stays slightly taller than the other islands, and tall enough for two lines of text).
+    pub fn pill_height(&self) -> f32 {
+        (self.height + 6.0).max(40.0)
+    }
+    /// Height of the pill while showing a notification toast.
+    pub fn toast_height(&self) -> f32 {
+        self.pill_height() + 16.0
+    }
+    /// Drawn icon size clamped so icons stay inside the bar's height.
+    pub fn effective_icon(&self) -> f32 {
+        self.icon_size.min((self.height - 8.0).clamp(Self::ICON_SIZE_MIN, Self::ICON_SIZE_MAX))
+    }
+    /// Effective slot width along the bar, widened only if needed so icons never overlap.
+    pub fn slot_width(&self) -> f32 {
+        self.button_width.max(self.effective_icon() + 4.0)
+    }
+    /// Whether this app/window is excluded from triggering `Hide::Covered`.
+    pub fn hides_ignored(&self, id: &str, exe: &str) -> bool {
+        if self.hide_excluded.is_empty() {
+            return false;
+        }
+        let id = id.to_lowercase();
+        let exe_low = exe.to_lowercase();
+        let base = exe_low.rsplit(['\\', '/']).next().unwrap_or(&exe_low);
+        self.hide_excluded.iter().any(|entry| {
+            let e = entry.to_lowercase();
+            (!id.is_empty() && e == id) || (!exe_low.is_empty() && (e == exe_low || e == base))
+        })
+    }
     /// How far an icon really grows: big ones have less room before they lie on their neighbours.
     pub fn grows(&self) -> f32 {
-        self.growth.min(47.0 / self.icon_size)
+        self.growth.min((self.slot_width() + 5.0) / self.effective_icon()).max(1.0)
     }
 }
 
@@ -891,6 +952,12 @@ pub struct PillCfg {
     pub brightness: bool,
     /// Caps Lock, Num Lock and another sound output show for a moment.
     pub changes: bool,
+    /// Show battery level and status in the pill on plug, unplug, low or full.
+    pub power_cue: bool,
+    /// Brief soft glow around the screen edges on power changes.
+    pub power_glow: bool,
+    /// Play a sound chime when plugging in or unplugging.
+    pub power_chime: bool,
     pub music: bool,
     /// Players whose music it leaves out, by the names Windows has for them.
     pub quiet: Vec<String>,
@@ -1140,13 +1207,21 @@ impl Default for Bar {
             apps_on: AppsOn::Everywhere,
             floating_panels: false,
             hide: Hide::Never,
+            hide_when: HideWhen::Touching,
+            hide_active_only: false,
+            hide_excluded: vec![],
+            show_speed: 100.0,
+            hide_speed: 100.0,
+            genie: false,
             edge_glow: true,
             line: false,
             on_alert: false,
             reserve_space: true,
             distance: 8.0,
+            height: 40.0,
             backing: Backing::Off,
             icon_size: 26.0,
+            button_width: 42.0,
             magnify: true,
             growth: 1.4,
             hop: true,
@@ -1216,7 +1291,7 @@ impl Default for Status {
 }
 impl Default for PillCfg {
     fn default() -> Self {
-        Self { at_rest: AtRest::Greeting, words: String::new(), brightness: true, changes: false, music: true, quiet: vec![], keys: true, progress: false, player: false, lyrics: false }
+        Self { at_rest: AtRest::Greeting, words: String::new(), brightness: true, changes: false, power_cue: true, power_glow: true, power_chime: false, music: true, quiet: vec![], keys: true, progress: false, player: false, lyrics: false }
     }
 }
 impl Default for Home {
@@ -1590,6 +1665,44 @@ mod tests {
         let saved = Config::parse(&toml::to_string_pretty(&c).unwrap());
         assert!(saved.bar.middle_click_closes);
         assert!(!saved.bar.magnify);
+    }
+
+    #[test]
+    fn bar_sizing_preserves_defaults_and_bounds() {
+        let d = Bar::default();
+        assert_eq!((d.height, d.pill_height(), d.toast_height(), d.icon_size, d.effective_icon(), d.button_width, d.slot_width()), (40.0, 46.0, 62.0, 26.0, 26.0, 42.0, 42.0));
+        assert!((d.grows() - 1.4).abs() < 0.001);
+
+        let compact = Config::parse("[bar]\nheight = 10\nicon_size = 32\nbutton_width = 12\ngrowth = 1.8\n").bar;
+        assert_eq!((compact.height, compact.pill_height(), compact.icon_size, compact.effective_icon(), compact.button_width, compact.slot_width()), (28.0, 40.0, 32.0, 20.0, 28.0, 28.0));
+        assert!((compact.grows() - 33.0 / 20.0).abs() < 0.001);
+
+        let tall = Config::parse("[bar]\nheight = 99\nicon_size = 48\nbutton_width = 99\ngrowth = 1.8\n").bar;
+        assert_eq!((tall.height, tall.pill_height(), tall.toast_height(), tall.icon_size, tall.effective_icon(), tall.button_width, tall.slot_width()), (64.0, 70.0, 86.0, 48.0, 48.0, 64.0, 64.0));
+        assert!((tall.grows() - 69.0 / 48.0).abs() < 0.001);
+
+        // Tight button width widens to fit the icon and preserves saved values.
+        let tight = Config::parse("[bar]\nheight = 56\nicon_size = 44\nbutton_width = 28\n").bar;
+        assert_eq!((tight.icon_size, tight.effective_icon(), tight.button_width, tight.slot_width()), (44.0, 44.0, 28.0, 48.0));
+        assert!((tight.grows() - 53.0 / 44.0).abs() < 0.001);
+
+        // NaN/inf repair cleanly.
+        let mut bad = Bar { height: f32::NAN, icon_size: f32::INFINITY, button_width: f32::NEG_INFINITY, ..Default::default() };
+        bad.repair();
+        assert_eq!((bad.height, bad.icon_size, bad.button_width), (40.0, 26.0, 42.0));
+    }
+
+    #[test]
+    fn hide_rules_and_speeds_repair_and_match() {
+        let mut b = Config::parse("[bar]\nhide_when = \"maximized\"\nhide_active_only = true\nhide_excluded = [\" OBS64.exe \", \"obs64.exe\", \"\"]\nshow_speed = 999\nhide_speed = 10\ngenie = true\n").bar;
+        assert_eq!((b.hide_when, b.hide_active_only, b.show_speed, b.hide_speed, b.genie), (HideWhen::Maximized, true, 300.0, 50.0, true));
+        assert_eq!(b.hide_excluded, ["OBS64.exe"]);
+        assert!(b.hides_ignored("com.obs", r"C:\Tools\obs64.exe"));
+        assert!(!b.hides_ignored("notepad", r"C:\Windows\notepad.exe"));
+        b.show_speed = f32::NAN;
+        b.hide_speed = f32::INFINITY;
+        b.repair();
+        assert_eq!((b.show_speed, b.hide_speed), (100.0, 100.0));
     }
 
     #[test]

@@ -77,7 +77,7 @@ fn name(exe: &str) -> &str {
 }
 /// What starts programs that have nothing to do with it. Our own bar does, too.
 fn launcher(exe: &str) -> bool {
-    const ALL: [&str; 14] = [
+    const ALL: [&str; 15] = [
         "explorer.exe",
         "services.exe",
         "svchost.exe",
@@ -91,7 +91,8 @@ fn launcher(exe: &str) -> bool {
         "dllhost.exe",
         "taskhostw.exe",
         "system",
-        "smooth.exe",
+            "smooth.exe",
+        "velvet.exe",
     ];
     ALL.iter().any(|l| name(exe).eq_ignore_ascii_case(l))
 }

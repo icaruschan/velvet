@@ -201,9 +201,17 @@ impl Motion {
     pub fn emerge(&self, near: f32) -> Option<Spring> {
         self.spring(23.0 + 4.0 * near, 0.78 - 0.24 * near)
     }
+    /// Like `emerge`, scaled by a bar reveal speed percentage (100 = default).
+    pub fn bar_emerge(&self, near: f32, percent: f32) -> Option<Spring> {
+        self.emerge(near).map(|s| Spring::new(s.omega * speed_factor(percent), s.zeta))
+    }
     /// Going back over it.
     pub fn sink(&self) -> Option<Spring> {
         self.spring(18.0, 1.0)
+    }
+    /// Like `sink`, scaled by a bar hide speed percentage (100 = default).
+    pub fn bar_sink(&self, percent: f32) -> Option<Spring> {
+        self.sink().map(|s| Spring::new(s.omega * speed_factor(percent), s.zeta))
     }
     /// The run-up before that: how fast it sets out the other way, as a part of the whole way each second. With the spring it
     /// gets faster, so it goes equally far back at any speed. What is close to the pointer goes further, and nothing where
@@ -211,13 +219,25 @@ impl Motion {
     pub fn run_up(&self, near: f32) -> Option<f32> {
         self.sink().filter(|_| self.style != Style::Calm).map(|s| s.omega * (0.36 + 0.22 * near))
     }
+    /// Like `run_up`, scaled by a bar hide speed percentage (100 = default).
+    pub fn bar_run_up(&self, near: f32, percent: f32) -> Option<f32> {
+        self.run_up(near).map(|v| v * speed_factor(percent))
+    }
     /// How long that can be seen.
     pub fn sinking(&self) -> Duration {
         self.time(260.0)
     }
+    /// Like `sinking`, scaled by a bar hide speed percentage (100 = default).
+    pub fn bar_sinking(&self, percent: f32) -> Duration {
+        self.sinking().div_f32(speed_factor(percent))
+    }
     /// When the wave that starts at the pointer gets `far` away from it.
     pub fn wave(&self, far: f32) -> Duration {
         self.time((far / 8.0).clamp(0.0, 120.0))
+    }
+    /// Like `wave`, scaled by a bar show/hide speed percentage (100 = default).
+    pub fn bar_wave(&self, far: f32, percent: f32) -> Duration {
+        self.wave(far).div_f32(speed_factor(percent))
     }
     /// Something small that was let go, or has just appeared.
     pub fn bounce(&self) -> Option<Spring> {
@@ -253,9 +273,32 @@ impl Motion {
     }
 }
 
+fn speed_factor(percent: f32) -> f32 {
+    if percent.is_finite() {
+        (percent / 100.0).clamp(0.5, 3.0)
+    } else {
+        1.0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bar_speed_scales_springs_and_durations_without_changing_damping() {
+        let m = Motion::default();
+        assert_eq!(m.bar_emerge(0.5, 100.0), m.emerge(0.5));
+        assert_eq!(m.bar_sink(100.0), m.sink());
+        assert_eq!(m.bar_sinking(100.0), m.sinking());
+        assert_eq!(m.bar_wave(240.0, 100.0), m.wave(240.0));
+        let fast = m.bar_emerge(0.5, 200.0).unwrap();
+        let base = m.emerge(0.5).unwrap();
+        assert!((fast.omega - base.omega * 2.0).abs() < 1e-4 && (fast.zeta - base.zeta).abs() < 1e-5);
+        assert_eq!(m.bar_sinking(200.0), m.sinking().div_f32(2.0));
+        assert_eq!(m.bar_wave(240.0, 50.0), m.wave(240.0).mul_f32(2.0));
+        assert!((m.bar_run_up(1.0, 200.0).unwrap() - m.run_up(1.0).unwrap() * 2.0).abs() < 1e-4);
+    }
 
     #[test]
     fn arrives_and_overshoots_as_configured() {

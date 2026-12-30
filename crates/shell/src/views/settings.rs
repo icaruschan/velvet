@@ -370,11 +370,17 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "bar.apps_on",
             "bar.floating_panels",
             "bar.hide",
+            "bar.hide_when",
+            "bar.hide_active_only",
+            "bar.hide_excluded",
+            "bar.show_speed",
+            "bar.hide_speed",
             "bar.edge_glow",
             "bar.line",
             "bar.on_alert",
             "bar.reserve_space",
             "bar.distance",
+            "bar.height",
             "bar.backing",
             "bar.locked",
             "bar.scrolling",
@@ -404,6 +410,9 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "pill.at_rest",
             "pill.brightness",
             "pill.changes",
+            "pill.power_cue",
+            "pill.power_glow",
+            "pill.power_chime",
             "pill.music",
             "pill.keys",
             "pill.progress",
@@ -413,9 +422,11 @@ fn keys_of(p: Page) -> &'static [&'static str] {
         ],
         Page::Apps => &[
             "bar.icon_size",
+            "bar.button_width",
             "bar.magnify",
             "bar.growth",
             "bar.hop",
+            "bar.genie",
             "bar.round_icons",
             "bar.recycle_bin",
             "bar.middle_click_closes",
@@ -544,7 +555,7 @@ fn general(l: &mut List) {
     l.select(tr("Second calendar"), tr("Such as lunar days, below those of the month"), calendar_name(second), widest, Menu::SecondCalendar);
     l.section("Windows");
     if !st.installed {
-        l.button(tr("Install Smooth"), tr("Copies it to your programs and adds it to Start and to Installed apps"), tr("Install"), Act::Install);
+        l.button(tr("Install Velvet"), tr("Copies it to your programs and adds it to Start and to Installed apps"), tr("Install"), Act::Install);
     }
     l.switch(tr("Start with Windows"), "", st.autostart, Act::Autostart(!st.autostart));
     l.toggle(tr("Replace the taskbar"), tr("The Windows taskbar hides while this runs"), cfg.general.replace_taskbar, |c| c.general.replace_taskbar ^= true);
@@ -672,6 +683,7 @@ fn bar(l: &mut List) {
     l.section(tr("Position"));
     l.pick(tr("Place on the screen"), "", picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top, tr("Left") => Edge::Left, tr("Right") => Edge::Right));
     l.amount(tr("Distance from the edge"), &format!("{} px", cfg.bar.distance as u32), cfg.bar.distance / Bar::DISTANCE_MAX, Slide::Distance);
+    l.amount(tr("Bar height"), &format!("{} px", cfg.bar.height as u32), (cfg.bar.height - Bar::HEIGHT_MIN) / (Bar::HEIGHT_MAX - Bar::HEIGHT_MIN), Slide::BarHeight);
     l.toggle(tr("On every screen"), "", cfg.bar.all_screens, |c| c.bar.all_screens ^= true);
     if cfg.bar.all_screens {
         l.pick(
@@ -681,12 +693,18 @@ fn bar(l: &mut List) {
         );
     }
     hiding(l, cfg.bar.hide, |h| Rc::new(move |c: &mut Config| c.bar.hide = h));
+    if cfg.bar.hide == Hide::Covered {
+        l.pick(tr("Hide when"), "", picks!(cfg.bar.hide_when, bar.hide_when; tr("Touching") => HideWhen::Touching, tr("Maximised") => HideWhen::Maximized));
+        l.toggle(tr("Only active window"), "", cfg.bar.hide_active_only, |c| c.bar.hide_active_only ^= true);
+    }
     if cfg.bar.hide == Hide::Never {
         let ends = if cfg.bar.edge.upright() { tr("Maximised windows end beside it") } else { tr("Maximised windows end above it") };
         l.toggle(tr("Keep space for the bar"), ends, cfg.bar.reserve_space, |c| c.bar.reserve_space ^= true);
     }
     hiding_note(l, cfg.bar.hide);
     if cfg.bar.hide != Hide::Never || st.choice().iter().any(|d| cfg.bar.hide_on(&d.key) != Hide::Never) {
+        l.amount(tr("Reveal speed"), &percent(cfg.bar.show_speed), (cfg.bar.show_speed - Bar::HIDE_SPEED_MIN) / (Bar::HIDE_SPEED_MAX - Bar::HIDE_SPEED_MIN), Slide::ShowSpeed);
+        l.amount(tr("Hide speed"), &percent(cfg.bar.hide_speed), (cfg.bar.hide_speed - Bar::HIDE_SPEED_MIN) / (Bar::HIDE_SPEED_MAX - Bar::HIDE_SPEED_MIN), Slide::HideSpeed);
         l.toggle(tr("Glow at the screen edge"), "", cfg.bar.edge_glow, |c| c.bar.edge_glow ^= true);
         l.toggle(tr("Thin line while hidden"), tr("Shows where the bar comes out, and turns amber when a program wants you"), cfg.bar.line, |c| c.bar.line ^= true);
         l.toggle(tr("Come out when a program wants you"), tr("And stay until you have looked at it"), cfg.bar.on_alert, |c| c.bar.on_alert ^= true);
@@ -706,6 +724,32 @@ fn bar(l: &mut List) {
         l.toggle(tr("Floating panels"), tr("Open panels without moving the icons on the bar"), cfg.bar.floating_panels, |c| c.bar.floating_panels ^= true);
     }
     l.pick(tr("Mouse wheel over the bar"), "", picks!(cfg.bar.scrolling, bar.scrolling; tr("Volume") => Scrolling::Volume, tr("Switch desktops") => Scrolling::Desktops));
+    if cfg.bar.hide == Hide::Covered {
+        let mut open: Vec<String> = st.wins.iter().filter_map(|w| st.owner.get(&w.hwnd).cloned()).collect();
+        open.sort();
+        open.dedup();
+        let saved: Vec<String> = cfg.bar.hide_excluded.iter().filter(|id| !open.iter().any(|o| o.eq_ignore_ascii_case(id))).cloned().collect();
+        if !open.is_empty() || !saved.is_empty() {
+            l.section(tr("Excluded from auto-hide"));
+            l.note(tr("Keep the bar visible while these apps are open."));
+        }
+        for id in saved {
+            let k = id.clone();
+            let label = st.app_name(&id);
+            l.button(&label, "", tr("Remove"), Act::Set(Rc::new(move |c| c.bar.hide_excluded.retain(|x| !x.eq_ignore_ascii_case(&k)))));
+        }
+        for id in open {
+            let on = cfg.bar.hide_excluded.iter().any(|x| x.eq_ignore_ascii_case(&id));
+            let k = id.clone();
+            l.switch(&st.app_name(&id), "", on, Act::Set(Rc::new(move |c| {
+                if on {
+                    c.bar.hide_excluded.retain(|x| !x.eq_ignore_ascii_case(&k));
+                } else {
+                    c.bar.hide_excluded.push(k.clone());
+                }
+            })));
+        }
+    }
 }
 
 fn islands(l: &mut List) {
@@ -910,6 +954,11 @@ fn pill(l: &mut List) {
         l.toggle(tr("Brightness"), tr("The pill shows it instead of the Windows bubble"), cfg.pill.brightness, |c| c.pill.brightness ^= true);
     }
     l.toggle(tr("Small changes"), tr("Caps Lock, Num Lock and another sound output show for a moment"), cfg.pill.changes, |c| c.pill.changes ^= true);
+    if st.battery.is_some() {
+        l.toggle(tr("Power changes"), tr("Shows battery level and status in the pill on plug, unplug, low or full"), cfg.pill.power_cue, |c| c.pill.power_cue ^= true);
+        l.toggle(tr("Edge glow on power change"), tr("Soft glow around the screen border"), cfg.pill.power_glow, |c| c.pill.power_glow ^= true);
+        l.toggle(tr("Sound on plug or unplug"), "", cfg.pill.power_chime, |c| c.pill.power_chime ^= true);
+    }
 }
 
 fn apps(l: &mut List) {
@@ -940,6 +989,16 @@ fn apps(l: &mut List) {
     l.section(tr("Icons of the apps"));
     let size = cfg.bar.icon_size;
     l.amount(tr("App icon size"), &format!("{} px", size as u32), (size - Bar::ICON_SIZE_MIN) / (Bar::ICON_SIZE_MAX - Bar::ICON_SIZE_MIN), Slide::IconSize);
+    let eff_icon = cfg.bar.effective_icon();
+    if eff_icon < size {
+        l.note(&tr("Shown at {} px to fit the bar height").replace("{}", &(eff_icon as u32).to_string()));
+    }
+    let width = cfg.bar.button_width;
+    l.amount(tr("Button width"), &format!("{} px", width as u32), (width - Bar::BUTTON_WIDTH_MIN) / (Bar::BUTTON_WIDTH_MAX - Bar::BUTTON_WIDTH_MIN), Slide::ButtonWidth);
+    let eff_slot = cfg.bar.slot_width();
+    if eff_slot > width {
+        l.note(&tr("Widened to {} px to fit the icon").replace("{}", &(eff_slot as u32).to_string()));
+    }
     l.toggle(tr("Magnify icons"), "", cfg.bar.magnify, |c| c.bar.magnify ^= true);
     if cfg.bar.magnify {
         let v = (cfg.bar.growth - Bar::GROWTH_MIN) / (Bar::GROWTH_MAX - Bar::GROWTH_MIN);
@@ -948,6 +1007,7 @@ fn apps(l: &mut List) {
     if cfg.look.style == MotionStyle::Springy {
         l.toggle(tr("Let icons hop"), tr("On a click, while an app starts and when it wants attention"), cfg.bar.hop, |c| c.bar.hop ^= true);
     }
+    l.pick(tr("Minimize animation"), tr("For Windhawk MacOS Minimize Animation"), picks!(cfg.bar.genie, bar.genie; tr("Default") => false, tr("Genie") => true));
     l.toggle(tr("Round off square icons"), "", cfg.bar.round_icons, |c| c.bar.round_icons ^= true);
     l.pick(tr("Marks under open apps"), "", picks!(cfg.bar.marks, bar.marks; tr("Dots") => Marks::Dots, tr("Lines") => Marks::Lines, tr("Off") => Marks::None));
     switcher(l);
@@ -1198,9 +1258,9 @@ fn asked(o: Outcome, who: Who) -> String {
         Outcome::Missing if who == Who::Claude => tr("Claude Code was not found on this computer"),
         Outcome::Missing => tr("Codex was not found on this computer"),
         Outcome::Old => tr("Your Claude Code is too old for this. Please update it"),
-        Outcome::Silent => return tr("{} did not answer. Smooth will try again").replace("{}", if who == Who::Claude { "Claude Code" } else { "Codex" }),
+        Outcome::Silent => return tr("{} did not answer. Velvet will try again").replace("{}", if who == Who::Claude { "Claude Code" } else { "Codex" }),
         Outcome::Nothing => tr("It named no limits. Is it up to date and signed in with a plan?"),
-        Outcome::Spent => tr("Stopped until Smooth restarts, as asking was not free"),
+        Outcome::Spent => tr("Stopped until Velvet restarts, as asking was not free"),
     }
     .into()
 }
@@ -1339,7 +1399,7 @@ fn privacy(l: &mut List) {
     let cfg = &st.cfg;
     l.section(tr("What stays here"));
     l.note(tr("There is no account and no tracking. Notes, clipboard and screen time live in one folder on this PC and are never sent anywhere."));
-    l.note(tr("Login codes are forgotten when Smooth closes, unless you pin one. Notifications are only read while the home panel, the pill or login codes need them."));
+    l.note(tr("Login codes are forgotten when Velvet closes, unless you pin one. Notifications are only read while the home panel, the pill or login codes need them."));
     l.toggle(tr("Remember what I copy"), tr("Passwords from password managers are always skipped"), cfg.feeds.clipboard, |c| c.feeds.clipboard ^= true);
     if cfg.feeds.clipboard {
         l.toggle(tr("Leave out keys and tokens"), tr("Text that looks like an access key or a private key is not remembered"), cfg.feeds.skip_secrets, |c| c.feeds.skip_secrets ^= true);
@@ -1368,7 +1428,7 @@ fn about(l: &mut List) {
     let last = || u.looked.map_or(String::new(), |t| tr("looked at {}").replace("{}", &st.clock(minutes(t))));
     match (&u.stage, u.newer()) {
         (Stage::Fetching(_) | Stage::Ready, _) => drop(l.row(&title, tr("Fetching the new version"), 0.0)),
-        (_, Some(r)) => l.button(&title, &tr("Smooth {} is here").replace("{}", &r.version.to_string()), tr("See what is new"), Act::Open(What::Update)),
+        (_, Some(r)) => l.button(&title, &tr("Velvet {} is here").replace("{}", &r.version.to_string()), tr("See what is new"), Act::Open(What::Update)),
         (Stage::Looking, _) => drop(l.row(&title, tr("Looking for a new version…"), 0.0)),
         (Stage::Failed(e), _) => l.button(&title, e, tr("Look again"), Act::LookForUpdate),
         (Stage::Rest, None) if u.looked.is_some() => l.button(&title, &format!("{} · {}", tr("This is the newest version"), last()), tr("Look again"), Act::LookForUpdate),

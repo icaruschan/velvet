@@ -227,6 +227,10 @@ impl Lister {
 
 /// The icon a window shows for itself. It may have to answer first, so not for the thread of the interface.
 pub fn icon(h: isize) -> Option<Pixels> {
+    icon_for(h, 64)
+}
+/// Like `icon`, preferring the native small icon when rendering at 20 px or smaller.
+pub fn icon_for(h: isize, px: i32) -> Option<Pixels> {
     let w = hwnd(h);
     let asked = |kind: u32| unsafe {
         let mut out = 0usize;
@@ -236,8 +240,13 @@ pub fn icon(h: isize) -> Option<Pixels> {
     let of_class = |i| unsafe { GetClassLongPtrW(w, i) };
     // These belong to the window and are not ours to destroy.
     let read = |i: usize| (i != 0).then(|| image::from_hicon(HICON(i as _))).flatten();
-    let own = [ICON_BIG, ICON_SMALL2, ICON_SMALL].into_iter().find_map(|k| read(asked(k)));
-    own.or_else(|| [GCLP_HICON, GCLP_HICONSM].into_iter().find_map(|i| read(of_class(i)))).map(image::trim)
+    let (kinds, classes) = if px <= 20 {
+        ([ICON_SMALL2, ICON_SMALL, ICON_BIG], [GCLP_HICONSM, GCLP_HICON])
+    } else {
+        ([ICON_BIG, ICON_SMALL2, ICON_SMALL], [GCLP_HICON, GCLP_HICONSM])
+    };
+    let own = kinds.into_iter().find_map(|k| read(asked(k)));
+    own.or_else(|| classes.into_iter().find_map(|i| read(of_class(i)))).map(image::trim)
 }
 
 pub fn monitor_of(h: isize) -> isize {

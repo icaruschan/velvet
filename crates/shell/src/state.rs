@@ -197,9 +197,13 @@ pub enum Slide {
     Shadows,
     Corners,
     IconSize,
+    ButtonWidth,
+    BarHeight,
     Growth,
     Recent,
     Distance,
+    ShowSpeed,
+    HideSpeed,
     Size,
 }
 
@@ -555,6 +559,24 @@ pub struct Hint {
     pub until: Instant,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PowerKind {
+    Plugged,
+    Unplugged,
+    Low,
+    Full,
+}
+
+/// Momentary battery / charger state displayed in the pill.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PowerCue {
+    pub kind: PowerKind,
+    pub percent: u8,
+    pub charging: bool,
+    pub minutes: Option<u32>,
+    pub until: Instant,
+}
+
 /// How long paused music stays in the pill, where one can go on with it.
 const SILENCE: Duration = Duration::from_secs(300);
 
@@ -567,6 +589,8 @@ pub enum Pill {
     /// The language the keyboard has changed to.
     Keyboard,
     Light,
+    /// Charger plugged in / unplugged, low battery, or full charge.
+    Power,
     /// Something small that has just changed.
     Hint,
     Toast,
@@ -714,6 +738,7 @@ pub struct State {
     /// The brightness, 0–1, after its keys were pressed, and until when the pill shows it.
     pub light: Option<(f32, Instant)>,
     pub hint: Option<Hint>,
+    pub power_cue: Option<PowerCue>,
     pub keys: Option<Keys>,
     /// How bright the panel is in percent, if Windows tells.
     pub bright: Option<u8>,
@@ -918,6 +943,7 @@ impl State {
             lyrics: None,
             light: None,
             hint: None,
+            power_cue: None,
             keys: None,
             bright: None,
             tray: vec![],
@@ -1103,6 +1129,16 @@ impl State {
     pub fn app_icon(&self, id: &str) -> Option<Rc<Bitmap>> {
         self.cfg.bar.icons.get(id).and_then(|p| self.icon(p)).or_else(|| self.icon(id))
     }
+    /// Like `app_icon`, requesting a crisp 16 px variant when the bar uses small unmagnified icons.
+    pub fn bar_app_icon(&self, id: &str) -> Option<Rc<Bitmap>> {
+        if !crate::icons::SMALL_BAR.load(std::sync::atomic::Ordering::Relaxed) {
+            return self.app_icon(id);
+        }
+        let chosen = self.cfg.bar.icons.get(id).map(String::as_str);
+        let key = chosen.or_else(|| self.profile(id).map(|p| if p.icon.is_empty() { p.app.as_str() } else { p.icon.as_str() })).unwrap_or(id);
+        let small = format!("{}{key}", crate::icons::SMALL);
+        self.icon(&small).or_else(|| chosen.is_some().then(|| self.icon(id)).flatten())
+    }
     /// The app behind a notification. Some programs send theirs under a name of their own.
     pub fn sender(&self, n: &os::notify::Note) -> String {
         self.sender_of(&n.aumid, &n.app)
@@ -1285,7 +1321,7 @@ impl State {
     }
     /// Of the small things that change the pill says only the last one.
     pub fn hush(&mut self) {
-        (self.volume_until, self.light, self.hint, self.keyboard_until) = (None, None, None, None);
+        (self.volume_until, self.light, self.hint, self.keyboard_until, self.power_cue) = (None, None, None, None, None);
     }
     /// The music, if the pill is to show it.
     pub fn music(&self) -> Option<&os::media::Track> {
@@ -1316,6 +1352,8 @@ impl State {
             Pill::Light
         } else if self.keyboard_until.is_some_and(|t| t > now) && self.keyboard.layout().is_some() {
             Pill::Keyboard
+        } else if self.power_cue.as_ref().is_some_and(|p| p.until > now) {
+            Pill::Power
         } else if self.hint.as_ref().is_some_and(|h| h.until > now) {
             Pill::Hint
         } else {

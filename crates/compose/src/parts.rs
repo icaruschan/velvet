@@ -388,3 +388,65 @@ impl Lens {
         self.props.StartAnimation(h!("k"), &a)
     }
 }
+
+/// Soft four-edge screen glow driven purely by the compositor (no desktop capture, no CPU loop).
+pub struct EdgePulse {
+    pub visual: ContainerVisual,
+    edges: [SpriteVisual; 4],
+}
+impl EdgePulse {
+    pub fn new(gfx: &Gfx, screen: (f32, f32), scale: f32, col: Color) -> Result<EdgePulse> {
+        let c = &gfx.compositor;
+        let visual = c.CreateContainerVisual()?;
+        visual.SetSize(v2(screen.0, screen.1))?;
+        visual.SetOpacity(0.0)?;
+        let thick = (26.0 * scale).round().max(12.0);
+        let mk = |off: (f32, f32), sz: (f32, f32)| -> Result<SpriteVisual> {
+            let s = c.CreateSpriteVisual()?;
+            s.SetOffset(v3(off.0, off.1))?;
+            s.SetSize(v2(sz.0, sz.1))?;
+            visual.Children()?.InsertAtTop(&s)?;
+            Ok(s)
+        };
+        let edges = [
+            mk((0.0, 0.0), (screen.0, thick))?,
+            mk((0.0, screen.1 - thick), (screen.0, thick))?,
+            mk((0.0, 0.0), (thick, screen.1))?,
+            mk((screen.0 - thick, 0.0), (thick, screen.1))?,
+        ];
+        let p = EdgePulse { visual, edges };
+        p.tint(gfx, col)?;
+        Ok(p)
+    }
+    pub fn tint(&self, gfx: &Gfx, col: Color) -> Result<()> {
+        let c = &gfx.compositor;
+        let dirs = [
+            ((0.5, 0.0), (0.5, 1.0)),
+            ((0.5, 1.0), (0.5, 0.0)),
+            ((0.0, 0.5), (1.0, 0.5)),
+            ((1.0, 0.5), (0.0, 0.5)),
+        ];
+        for (s, (start, end)) in self.edges.iter().zip(dirs) {
+            let g = c.CreateLinearGradientBrush()?;
+            g.SetStartPoint(v2(start.0, start.1))?;
+            g.SetEndPoint(v2(end.0, end.1))?;
+            for (at, alpha) in [(0.0, 0.58), (0.35, 0.16), (1.0, 0.0)] {
+                g.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, ui_color(col.alpha(alpha)))?)?;
+            }
+            s.SetBrush(&g)?;
+        }
+        Ok(())
+    }
+    /// Fade the border sheen in quickly and back out cleanly over `time`.
+    pub fn pulse(&self, time: Duration) -> Result<()> {
+        let c = self.visual.Compositor()?;
+        let a = c.CreateScalarKeyFrameAnimation()?;
+        let ease = c.CreateCubicBezierEasingFunction(v2(0.22, 1.0), v2(0.36, 1.0))?;
+        a.InsertKeyFrame(0.0, 0.0)?;
+        a.InsertKeyFrameWithEasingFunction(0.14, 1.0, &ease)?;
+        a.InsertKeyFrame(0.34, 0.85)?;
+        a.InsertKeyFrame(1.0, 0.0)?;
+        a.SetDuration(span(time.max(Duration::from_millis(200))))?;
+        self.visual.StartAnimation(h!("Opacity"), &a)
+    }
+}

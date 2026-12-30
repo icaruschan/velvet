@@ -7,7 +7,7 @@ use crate::ui::{Ctx, Spot};
 use crate::views;
 use crate::win;
 use smooth_compose::painter::Shared;
-use smooth_compose::parts::{Frame, Lens};
+use smooth_compose::parts::{EdgePulse, Frame, Lens};
 use smooth_compose::play::{Away, Carrier, Held, Touch};
 use smooth_compose::{Backdrop, Bitmap, Gfx, Glass, GlassStyle, Layer, Shape, Thumbs};
 use smooth_core::color::Color;
@@ -227,6 +227,10 @@ pub struct Overlay {
     feeler: SpriteVisual,
     /// One piece of glass from side to side, under the islands.
     band: Option<Glass>,
+    /// Full-monitor root visual in physical monitor coordinates.
+    desk: ContainerVisual,
+    /// Transient four-edge screen glow on power transitions.
+    power_pulse: Option<(EdgePulse, Instant)>,
     /// A window fills this screen, up to the bar.
     pub filled: bool,
     /// The thin line where a hidden bar is, and its colour.
@@ -322,6 +326,8 @@ impl Overlay {
             gfx: gfx.clone(),
             _target: target,
             feeler,
+            desk,
+            power_pulse: None,
             band: None,
             line: None,
             filled: false,
@@ -474,7 +480,7 @@ impl Overlay {
     }
     /// The part of the monitor the bar needs, down to the edge: `left, top, right, bottom`.
     pub fn area(&self, st: &State) -> (i32, i32, i32, i32) {
-        let r = strip_rect(&self.m, self.edge, ((st.cfg.bar.distance + views::bar::PILL_H) * self.scale).round() as i32);
+        let r = strip_rect(&self.m, self.edge, ((st.cfg.bar.distance + st.cfg.bar.pill_height()) * self.scale).round() as i32);
         (r.left, r.top, r.right, r.bottom)
     }
     pub fn forget_strip(&mut self) {
@@ -538,7 +544,7 @@ impl Overlay {
         if self.side != Side::Gone {
             for (i, s) in &self.bar {
                 // A panel, a message that reaches out of the strip and what hangs on the pointer have glass of their own.
-                let flat = matches!(s.what, What::Island(_)) && self.edge.turn((s.rect.w, s.rect.h)).1 <= views::bar::PILL_H && held != Some(*i);
+                let flat = matches!(s.what, What::Island(_)) && self.edge.turn((s.rect.w, s.rect.h)).1 <= st.cfg.bar.pill_height() && held != Some(*i);
                 s.glass.bare(whole && flat, time)?;
             }
         }
@@ -609,7 +615,7 @@ impl Overlay {
         self.depth = layout::strip(st);
         if self.whole(st) {
             let (x, y) = edge.inward(-layout::sink(st));
-            for (_, r) in places.iter_mut().filter(|p| edge.upright() || p.1.h <= views::bar::PILL_H) {
+            for (_, r) in places.iter_mut().filter(|p| edge.upright() || p.1.h <= st.cfg.bar.pill_height()) {
                 *r = r.offset(x, y);
             }
         }
@@ -1053,7 +1059,7 @@ impl Overlay {
         if i == Island::Pill && self.edge.upright() {
             // All of its place in the column, or the pill would lie down and get up again under a pointer that is still.
             let half = views::bar::pill_slot(st, &self.gfx.shared) / 2.0;
-            (from, to, deep) = (from.min(s.middle() - half), to.max(s.middle() + half), s.off.min(st.cfg.bar.distance) + views::bar::PILL_H);
+            (from, to, deep) = (from.min(s.middle() - half), to.max(s.middle() + half), s.off.min(st.cfg.bar.distance) + st.cfg.bar.pill_height());
         }
         if from < margin {
             from = 0.0;
@@ -1144,7 +1150,7 @@ impl Overlay {
                 }
                 // Out in the corner it is the button next to it that is meant.
                 let ((at, _), (len, deep)) = (self.edge.turn((x - f.rect.x, y - f.rect.y)), self.edge.turn((f.rect.w, f.rect.h)));
-                let inside = if self.edge.upright() { deep.min(views::bar::PILL_H) } else { deep } / 2.0;
+                let inside = if self.edge.upright() { deep.min(st.cfg.bar.pill_height()) } else { deep } / 2.0;
                 let at = if (0.0..len).contains(&at) { at } else { at.clamp(inside, (len - inside).max(inside)) };
                 let r = self.edge.place((f.rect.w, f.rect.h), Seat { at, off: inside, ..Default::default() });
                 Some((r.x, r.y))
@@ -1201,7 +1207,7 @@ impl Overlay {
     /// Where an island goes to be over the edge of the screen, `pull` pixels to the side. A pill that lies on an upright bar
     /// is deeper than all others.
     fn away(&self, st: &State, r: Rect, pull: f32, scale: f32) -> Away {
-        let far = if self.edge.upright() { r.w.max(views::bar::PILL_H) + 22.0 } else { 68.0 } + st.cfg.bar.distance;
+        let far = if self.edge.upright() { r.w.max(st.cfg.bar.pill_height()) + 22.0 } else { st.cfg.bar.pill_height() + 22.0 } + st.cfg.bar.distance;
         let ((x, y), (dx, dy)) = (self.edge.inward(-far * self.scale), self.edge.turn((pull, 0.0)));
         Away { x: x + dx, y: y + dy, scale }
     }
@@ -1222,22 +1228,22 @@ impl Overlay {
             let pull = if self.alone { 0.0 } else { ((x - place.middle()) * 0.24).clamp(-150.0, 150.0) * self.scale };
             let near = (1.0 - f / 600.0).max(0.0);
             let _ = if on {
-                let after = motion.wave(f - first);
+                let after = motion.bar_wave(f - first, st.cfg.bar.show_speed);
                 if i == Island::Apps {
                     let _ = s.page.emerge(&cx, x - place.at, after);
                 }
                 // What grows from less swings further, so the place of the pointer stands out.
-                c.enter(self.away(st, s.rect, pull, 0.66 - 0.36 * near), motion.emerge(near), after, motion.content_out())
+                c.enter(self.away(st, s.rect, pull, 0.66 - 0.36 * near), motion.bar_emerge(near, st.cfg.bar.show_speed), after, motion.content_out())
             } else {
                 // The furthest go first, the last one is where the pointer was.
-                let after = motion.wave((last - f) * 0.4);
+                let after = motion.bar_wave((last - f) * 0.4, st.cfg.bar.hide_speed);
                 longest = longest.max(after);
                 // Not beside something full screen, which is to have the edge at once.
-                let run_up = motion.run_up(near).filter(|_| !self.alone && !self.kept_off);
-                c.leave(self.away(st, s.rect, pull * 0.6, 0.72), motion.sink(), after, motion.sinking(), run_up)
+                let run_up = motion.bar_run_up(near, st.cfg.bar.hide_speed).filter(|_| !self.alone && !self.kept_off);
+                c.leave(self.away(st, s.rect, pull * 0.6, 0.72), motion.bar_sink(st.cfg.bar.hide_speed), after, motion.bar_sinking(st.cfg.bar.hide_speed), run_up)
             };
         }
-        longest + motion.sinking()
+        longest + motion.bar_sinking(st.cfg.bar.hide_speed)
     }
 
     /// Step aside, or come back. `from`: where along the bar the pointer is, if it is on this screen.
@@ -1390,6 +1396,22 @@ impl Overlay {
         self.shot_flight = Some(v);
         Some(time)
     }
+    /// Pulse a soft translucent glow around all four screen edges (compositor-only, no capture).
+    pub fn pulse_power(&mut self, col: Color, motion: Motion) {
+        if motion.reduced || self.kept_off {
+            return;
+        }
+        let duration = Duration::from_millis(1350);
+        if let Some((old, _)) = self.power_pulse.take() {
+            let _ = self.desk.Children().and_then(|c| c.Remove(&old.visual));
+        }
+        if let Ok(p) = EdgePulse::new(&self.gfx, (self.m.w as f32, self.m.h as f32), self.scale, col) {
+            let _ = self.desk.Children().and_then(|c| c.InsertAtTop(&p.visual));
+            let _ = p.pulse(duration);
+            self.power_pulse = Some((p, Instant::now() + duration + Duration::from_millis(60)));
+            let _ = self.fit(Instant::now());
+        }
+    }
     /// Something has landed in an island: it gives way for a moment.
     pub fn land(&self, i: Island, motion: Motion) {
         if let Some(s) = self.surface(Slot::Bar(i)).filter(|_| !motion.reduced && self.side.shows(i)) {
@@ -1416,6 +1438,7 @@ impl Overlay {
             || !self.leaving.is_empty()
             || !self.fading_drags.is_empty()
             || self.shot_flight.is_some()
+            || self.power_pulse.is_some()
             || self.held.is_some()
             || self.target.iter().flatten().any(|f| f.at().is_some());
         let furthest = self.bar.iter().map(|b| self.seat(b.1.rect).far()).fold(self.depth, f32::max);
@@ -1482,6 +1505,12 @@ impl Overlay {
             now < *t
         });
         soon(self.fading_drags.iter().map(|f| f.1).min());
+        if self.power_pulse.as_ref().is_some_and(|(_, t)| now >= *t) {
+            if let Some((p, _)) = self.power_pulse.take() {
+                let _ = self.desk.Children().and_then(|c| c.Remove(&p.visual));
+            }
+        }
+        soon(self.power_pulse.as_ref().map(|(_, t)| *t));
         if self.hide_at.is_some_and(|t| now >= t) {
             self.hide_at = None;
             self.out = true;
@@ -1507,6 +1536,19 @@ impl Overlay {
         }
     }
     /// Stay below this window, or go on top again (0).
+    /// Publish or clear `WinMac.Dock.Genie*` properties on this screen's overlay window.
+    pub fn sync_genie(&self, st: &State, active: bool) {
+        if !active {
+            win::clear_genie(self.show);
+            return;
+        }
+        let fallback = self.edge.place((self.ctx.w, self.ctx.h), Seat { at: (self.edge.turn((self.ctx.w, self.ctx.h)).0 - 1.0) / 2.0, len: 1.0, off: st.cfg.bar.distance, deep: st.cfg.bar.height });
+        let r = self.island(Island::Apps).unwrap_or(fallback);
+        let cx = self.m.x + (r.cx() * self.scale).round() as i32;
+        let cy = self.m.y + (r.cy() * self.scale).round() as i32;
+        let icon_px = (st.cfg.bar.effective_icon() * self.scale).round() as i32;
+        win::set_genie(self.show, self.edge, (cx as i16, cy as i16), icon_px);
+    }
     pub fn make_way(&mut self, guest: isize) {
         if std::mem::replace(&mut self.guest, guest) != guest {
             self.raise();
@@ -1520,6 +1562,7 @@ impl Drop for Overlay {
         self.strip = None;
         crate::uia::forget(self.input);
         crate::drop::refuse(self.input);
+        win::clear_genie(self.show);
         win::destroy(self.input);
         win::destroy(self.show);
     }

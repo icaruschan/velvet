@@ -15,7 +15,7 @@ use smooth_core::agents::{Agent, Maker, Phase};
 use smooth_core::blink::{Blinks, REST};
 use smooth_core::color::Color;
 use smooth_core::config::{
-    Agents, AppsAs, AppsOn, Backing, Config, Corner, DiskShows, Edge, Glass, GpuShows, Hide, Island, MotionSpeed, MotionStyle, Scrolling, Showing, Shows, StartButton, Symbol, TellOn, Theme, Tile,
+    Agents, AppsAs, AppsOn, Backing, Config, Corner, DiskShows, Edge, Glass, GpuShows, Hide, HideWhen, Island, MotionSpeed, MotionStyle, Scrolling, Showing, Shows, StartButton, Symbol, TellOn, Theme, Tile,
 };
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::{comma, pair, tr};
@@ -341,6 +341,8 @@ pub struct App {
     reached: Vec<isize>,
     /// The screen where the pointer called the bar back.
     pub revealed: Option<isize>,
+    /// Keep the bar revealed until this instant (set by `WinMac.Dock.GenieReveal.v1`).
+    reveal_until: Option<Instant>,
     pub game: bool,
     /// Windows is in Xbox mode, which has no place for a taskbar.
     xbox: bool,
@@ -419,6 +421,21 @@ fn written(path: &Path) -> Option<SystemTime> {
 
 fn power_source_changed(before: Option<power::Battery>, after: Option<power::Battery>) -> bool {
     before.map(|b| (b.plugged, b.saver)) != after.map(|b| (b.plugged, b.saver))
+}
+
+fn power_event(before: Option<power::Battery>, after: Option<power::Battery>) -> Option<PowerKind> {
+    let (was, now) = (before?, after?);
+    if !was.plugged && now.plugged {
+        Some(PowerKind::Plugged)
+    } else if was.plugged && !now.plugged {
+        Some(PowerKind::Unplugged)
+    } else if now.plugged && was.percent < 100 && now.percent >= 100 {
+        Some(PowerKind::Full)
+    } else if !now.plugged && was.percent > smooth_core::config::Status::LOW && now.percent <= smooth_core::config::Status::LOW {
+        Some(PowerKind::Low)
+    } else {
+        None
+    }
 }
 /// What a song is remembered by.
 fn song_key(t: &media::Track) -> String {
@@ -527,6 +544,7 @@ impl App {
             covered: vec![],
             reached: vec![],
             revealed: None,
+            reveal_until: None,
             game: false,
             xbox: false,
             explorer: taskbar::main_bar(),
@@ -863,6 +881,7 @@ impl App {
             st.told_until,
             st.light.map(|l| l.1),
             st.hint.as_ref().map(|h| h.until),
+            st.power_cue.as_ref().map(|p| p.until),
             st.toast.as_ref().map(|t| t.until),
             st.code.as_ref().map(|c| c.until),
             st.shot.map(|s| s.until),
@@ -1138,6 +1157,7 @@ impl App {
                 if let Some(size) = self.st.size.take() {
                     self.set(|c| c.general.size = size);
                 }
+                self.sync_icon_size();
                 self.reserve();
                 self.look_around();
             }
@@ -1239,6 +1259,16 @@ impl App {
                 self.region();
                 self.look_at_keyboard();
                 self.after(Tick::Display, 400);
+            }
+            Ev::Reveal(show, hold_ms) => {
+                if let Some(m) = self.screens.iter().find(|s| s.show == show).map(|s| s.m.id) {
+                    let hold = hold_ms.max(400);
+                    self.revealed = Some(m);
+                    self.reveal_until = Some(Instant::now() + Duration::from_millis(hold));
+                    self.aside();
+                    self.aim();
+                    self.after(Tick::Look, hold + 50);
+                }
             }
             Ev::Display => self.after(Tick::Display, 400),
             Ev::Plugged => self.after(Tick::Drives, 500),
@@ -1477,6 +1507,10 @@ impl App {
             Some((w.hwnd, icon))
         };
         win::aim(self.st.wins.iter().filter(|_| ours).filter_map(at).collect());
+        let genie = ours && self.st.cfg.bar.genie;
+        for s in &self.screens {
+            s.sync_genie(&self.st, genie);
+        }
     }
     /// Let the icon of an app feel something, wherever it can be seen.
     pub fn poke(&mut self, id: &str, p: Poke) {
@@ -1941,7 +1975,7 @@ impl App {
             Msg::ChosenTool(t, path) => self.set(move |c| *c.tools.slot(t) = path.clone()),
             Msg::Kept(Ok(())) => self.say(tr("The settings are saved"), ""),
             Msg::Kept(Err(e)) => self.say(tr("That did not work"), &e),
-            Msg::Loaded(None) => self.say(tr("That did not work"), tr("This file does not hold settings of Smooth")),
+            Msg::Loaded(None) => self.say(tr("That did not work"), tr("This file does not hold settings of Velvet")),
             Msg::Loaded(Some(new)) => {
                 // Which programs start is not for a file to say that may come from somebody else.
                 self.set(|c| {
@@ -2074,10 +2108,7 @@ impl App {
         self.st.bars = self.screens.iter().map(|s| s.m.id).collect();
         // The one that told may be gone.
         self.st.told_on = None;
-        let px = if self.screens.iter().any(|s| s.scale > 1.55) { 96 } else { 64 };
-        if crate::icons::SIZE.swap(px, Relaxed) != px {
-            self.st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:"));
-        }
+        self.sync_icon_size();
         self.restyle();
         // Both take a while to answer, and the panel that shows them should open complete.
         let _ = self.to.light.send(power::Cmd::Refresh);
@@ -2287,6 +2318,21 @@ impl App {
         }
         self.reserve();
     }
+    fn sync_icon_size(&mut self) {
+        let max_scale = self.screens.iter().map(|s| s.scale).fold(1.0f32, f32::max);
+        let bar = &self.st.cfg.bar;
+        let base = if max_scale > 1.55 { 96 } else { 64 };
+        let grow = if bar.magnify { bar.grows() } else { 1.0 };
+        let need = (bar.effective_icon() * max_scale * grow).ceil() as i32;
+        let px = base.max(crate::icons::snap(need));
+        let small = (bar.effective_icon() * max_scale).round() as i32 <= 20 && !bar.magnify;
+        let mut clear = crate::icons::SIZE.swap(px, Relaxed) != px;
+        clear |= crate::icons::SMALL_BAR.swap(small, Relaxed) != small;
+        if clear {
+            self.st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:"));
+            self.dirty |= topic::ICONS;
+        }
+    }
     /// Keep maximised windows off the bar, or keep an eye on whether they reach it.
     fn reserve(&mut self) {
         let c = &self.st.cfg;
@@ -2474,9 +2520,22 @@ impl App {
         let behind = wins::behind_desktop();
         let scaled = wins::scaled();
         self.reached.clear();
+        let bar = &self.st.cfg.bar;
         for s in &self.screens {
-            let reaches = |w: &wins::Win| wins::reaches(w.hwnd, s.m.id, s.area(&self.st));
-            if self.st.hide_on(s.m.id) == Hide::Covered && in_sight(&self.st.wins, &behind).any(reaches) {
+            let hits = |w: &wins::Win| {
+                if bar.hide_active_only && w.hwnd != front {
+                    return false;
+                }
+                let id = self.st.owner.get(&w.hwnd).map(String::as_str).unwrap_or("");
+                if bar.hides_ignored(id, &w.exe) {
+                    return false;
+                }
+                match bar.hide_when {
+                    HideWhen::Touching => wins::reaches(w.hwnd, s.m.id, s.area(&self.st)),
+                    HideWhen::Maximized => wins::fills(w.hwnd, s.m.id),
+                }
+            };
+            if self.st.hide_on(s.m.id) == Hide::Covered && in_sight(&self.st.wins, &behind).any(hits) {
                 self.reached.push(s.m.id);
             }
             // What is in front on that screen decides, not only what has the keyboard.
@@ -2520,11 +2579,13 @@ impl App {
             s.spare(&self.st, on);
         }
         if let Some(m) = self.revealed {
-            // Shown by the pointer at the edge; hidden again once the pointer is elsewhere.
+            // Shown by the pointer at the edge (or a genie reveal); hidden again once elsewhere.
             let near = !covered.contains(&m) && self.screens.iter().any(|s| s.m.id == m && self.near(s));
             let busy = self.shown.panel.is_some() || self.shown.menu.is_some() || !matches!(self.grab, crate::input::Grab::None) || self.in_tray_menu();
-            if !near && !busy {
+            let held = self.reveal_until.is_some_and(|t| t > Instant::now());
+            if !near && !busy && !held {
                 self.revealed = None;
+                self.reveal_until = None;
             } else {
                 self.after(Tick::Look, 400);
             }
@@ -2588,7 +2649,7 @@ impl App {
         let secs = Duration::from_secs(st.cfg.alerts.seconds as u64);
         // A code is offered for longer than anyone wants the pill in the way.
         let code = st.code.as_ref().is_some_and(|c| c.until > now && (c.copied || c.until - now + secs > CODE));
-        let shot = st.shot.is_some_and(|s| s.until > now) || st.hint.as_ref().is_some_and(|h| h.until > now);
+        let shot = st.shot.is_some_and(|s| s.until > now) || st.hint.as_ref().is_some_and(|h| h.until > now) || st.power_cue.as_ref().is_some_and(|p| p.until > now);
         let song = st.music().is_some() && st.song_until.is_some_and(|t| t > now);
         let typing = st.keyboard_until.is_some_and(|t| t > now);
         let level = [st.volume_until, st.light.map(|l| l.1)].into_iter().flatten().any(|t| t > now);
@@ -2620,7 +2681,7 @@ impl App {
     fn near(&self, s: &Overlay) -> bool {
         // The pill of an upright bar can be much deeper than the others.
         let on_it = s.edge.upright() && matches!(self.hover, Some((w, Slot::Bar(_), _)) if w == s.input);
-        on_it || self.depth(s).is_some_and(|d| (d as f32) < (72.0 + self.st.cfg.bar.distance) * s.scale)
+        on_it || self.depth(s).is_some_and(|d| (d as f32) < (self.st.cfg.bar.pill_height() + 26.0 + self.st.cfg.bar.distance) * s.scale)
     }
 
     fn power(&mut self) -> bool {
@@ -2630,7 +2691,34 @@ impl App {
             self.st.battery = b;
             self.dirty |= topic::POWER;
         }
+        if let (Some(kind), Some(now)) = (power_event(before, b), b) {
+            self.show_power_cue(kind, now);
+        }
         power_source_changed(before, b)
+    }
+    fn show_power_cue(&mut self, kind: PowerKind, b: power::Battery) {
+        let (cue, glow, chime) = (self.st.cfg.pill.power_cue, self.st.cfg.pill.power_glow, self.st.cfg.pill.power_chime);
+        if cue {
+            self.st.hush();
+            self.st.power_cue = Some(PowerCue {
+                kind,
+                percent: b.percent,
+                charging: b.charging,
+                minutes: b.minutes,
+                until: Instant::now() + Duration::from_millis(2600),
+            });
+            self.dirty |= topic::PILL;
+            self.aside();
+        }
+        if glow {
+            let col = views::bar::power_color(kind, &self.st.pal);
+            for s in &mut self.screens {
+                s.pulse_power(col, self.motion);
+            }
+        }
+        if chime && matches!(kind, PowerKind::Plugged | PowerKind::Unplugged) {
+            let _ = self.to.audio.send(audio::Cmd::Chime);
+        }
     }
     fn refresh_power(&mut self) {
         let _ = self.to.power.send(power::Pick::Refresh);
@@ -3368,8 +3456,8 @@ impl App {
         self.after(Tick::Clean, 40_000);
         let own = own.to_string();
         match news {
-            Some(News::Updated) => self.say_update(&tr("Smooth is now {}").replace("{}", &own), tr("Click to see what is new")),
-            Some(News::Failed(v)) => self.say_update(&tr("Smooth {} did not start").replace("{}", &v), &tr("So this is {} again").replace("{}", &own)),
+            Some(News::Updated) => self.say_update(&tr("Velvet is now {}").replace("{}", &own), tr("Click to see what is new")),
+            Some(News::Failed(v)) => self.say_update(&tr("Velvet {} did not start").replace("{}", &v), &tr("So this is {} again").replace("{}", &own)),
             None => {}
         }
     }
@@ -3418,7 +3506,7 @@ impl App {
             if looking {
                 return;
             }
-            self.say_update(&tr("Smooth {} is here").replace("{}", &v.to_string()), tr("Click to see what is new"));
+            self.say_update(&tr("Velvet {} is here").replace("{}", &v.to_string()), tr("Click to see what is new"));
         }
     }
     /// Written down at once, so that it goes on after an update, a restart of Windows or a crash.
@@ -3611,11 +3699,21 @@ impl App {
             self.looks = 0;
             self.later(Tick::Stats, 0);
         }
-        if was.bar.icons != now.bar.icons || was.bar.magnify != now.bar.magnify || was.bar.growth != now.bar.growth || was.bar.icon_size != now.bar.icon_size {
+        let sizing = was.bar.height != now.bar.height || was.bar.icon_size != now.bar.icon_size || was.bar.button_width != now.bar.button_width;
+        if was.bar.icons != now.bar.icons || was.bar.magnify != now.bar.magnify || was.bar.growth != now.bar.growth || sizing {
             self.after(Tick::Restyle, 0);
+            if sizing || was.bar.magnify != now.bar.magnify || was.bar.growth != now.bar.growth {
+                self.after(Tick::Settled, 300);
+            }
         }
         if now.bar.zone(Island::Wallpaper).is_some() && was.bar.zone(Island::Wallpaper).is_none() {
             self.wallpaper();
+        }
+        if was.bar.hide_when != now.bar.hide_when || was.bar.hide_active_only != now.bar.hide_active_only || was.bar.hide_excluded != now.bar.hide_excluded {
+            self.look_around();
+        }
+        if was.bar.genie != now.bar.genie || was.bar.edge != now.bar.edge || was.general.replace_taskbar != now.general.replace_taskbar || sizing {
+            self.aim();
         }
         self.dirty = topic::ALL;
     }
@@ -3853,6 +3951,17 @@ mod tests {
 
         assert!(power_source_changed(None, dc));
         assert!(power_source_changed(dc, None));
+    }
+
+    #[test]
+    fn power_event_detects_transitions_only() {
+        assert_eq!(power_event(None, Some(bat(50, false, true, false, None))), None);
+        assert_eq!(power_event(Some(bat(50, false, false, false, None)), Some(bat(50, true, true, false, None))), Some(PowerKind::Plugged));
+        assert_eq!(power_event(Some(bat(50, true, true, false, None)), Some(bat(50, false, false, false, None))), Some(PowerKind::Unplugged));
+        assert_eq!(power_event(Some(bat(21, false, false, false, None)), Some(bat(20, false, false, false, None))), Some(PowerKind::Low));
+        assert_eq!(power_event(Some(bat(19, false, false, false, None)), Some(bat(18, false, false, false, None))), None);
+        assert_eq!(power_event(Some(bat(99, true, true, false, None)), Some(bat(100, false, true, false, None))), Some(PowerKind::Full));
+        assert_eq!(power_event(Some(bat(100, false, true, false, None)), Some(bat(100, false, true, false, None))), None);
     }
 
     #[test]

@@ -1,15 +1,24 @@
 <p align="center"><img src="docs/images/banner.webp" width="100%" alt="The bar over three wallpapers: its glass takes their colours while the pill shows music, a message and the volume"></p>
-<h1 align="center">Smooth</h1>
-<p align="center">A shell for Windows 11: a floating bar of glass islands, and one pill that grows into whatever you need.</p>
-<p align="center"><a href="https://github.com/fursonek/smooth/releases/latest">Download</a> · <a href="https://discord.gg/ypYdthMUR6">Discord</a> · <a href="CHANGELOG.md">What is new</a></p>
+<h1 align="center">Velvet</h1>
+<p align="center">A custom fork of <a href="https://github.com/fursonek/smooth">Smooth</a> (GPL-3.0) for Windows 11: a floating bar of glass islands, and one pill that grows into whatever you need.</p>
+<p align="center"><a href="https://github.com/icaruschan/velvet/releases/latest">Releases</a> · <a href="https://github.com/fursonek/smooth">Upstream (Smooth)</a> · <a href="CHANGELOG.md">What is new</a></p>
+
+## What Velvet adds over upstream Smooth
+
+- **Bar height, app icon size & button width:** Customize `bar.height` (`28–64 px`), `bar.icon_size` (`16–48 px`), and `bar.button_width` (`28–64 px`) in *Settings → Bar* and *Apps and windows*, with crisp native `16×16` icon loading for small unmagnified bars, dynamic icon cache scaling up to `256 px`, dynamic hover magnification limits/reach, and automatic clamping notes.
+- **Smart auto-hide rules & speeds:** Choose `Hide when` (`Touching` / `Maximised`), `Only active window`, per-app `Excluded from auto-hide`, and independent `Reveal speed` / `Hide speed` spring multipliers (`50–300%`) in *Settings → Bar*.
+- **Windhawk MacOS Minimize Animation bridge:** Enable *Settings → Apps and windows → Minimize animation → Genie* to publish the `WinMac.Dock.Genie*` protocol so Windhawk's **MacOS Minimize Animation** (`v3.3.1`) warps windows directly into Velvet's icons and reveals the bar cleanly.
+- **Dynamic Pill charging cue & edge glow:** Plug-in, unplug, low-battery (`≤ 20%`), and full-charge (`100%`) cards in the pill with an optional compositor-only 4-edge screen border glow and chime under *Settings → Islands → Pill*.
+
+> **Based on Smooth 0.7.1** by [fursonek](https://github.com/fursonek/smooth) and contributors, licensed under **GPL-3.0-only** (`crates/motion`, `crates/shapes`, and `crates/compose` remain MIT/Apache-2.0).
 
 ![Dark theme: quick settings, home panel and Start above the bar](docs/images/dark.jpg)
 
-Smooth takes the place of the taskbar, the Start menu, Alt+Tab and the quick settings. It is one native program
+Velvet takes the place of the taskbar, the Start menu, Alt+Tab and the quick settings. It is one native program
 written in Rust, drawn by the compositor that Windows itself uses. No browser engine, no background service, no account.
 
 > **State: 0.7, early.** It runs, and it is careful with your taskbar, but it is young, so expect
-> rough edges. `smooth --try` starts it next to the normal taskbar and changes nothing.
+> rough edges. `velvet --try` starts it next to the normal taskbar and changes nothing.
 
 <p align="center"><a href="https://discord.gg/ypYdthMUR6"><img src="docs/images/discord.webp" width="100%" alt="Join us on Discord: get help, show your desktop, talk to the people who build it"></a></p>
 

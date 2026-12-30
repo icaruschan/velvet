@@ -12,7 +12,7 @@ use windows::Win32::System::Threading::*;
 pub const PANIC: u32 = 101;
 
 /// Tells a copy that is started after a crash how many there were in a row.
-const CRASHES: &str = "SMOOTH_CRASHES";
+const CRASHES: &str = "VELVET_CRASHES";
 
 fn spawn(how: &str, pid: u32, crashes: u32) {
     if let Ok(exe) = std::env::current_exe() {
@@ -100,7 +100,7 @@ pub fn watch(pid: u32) {
 /// Each data folder has its own instance.
 fn name() -> HSTRING {
     let id = util::data_dir().to_string_lossy().to_lowercase().bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
-    HSTRING::from(format!("Local\\SmoothShell-{id:016x}"))
+    HSTRING::from(format!("Local\\VelvetShell-{id:016x}"))
 }
 fn running() -> bool {
     unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, &name()).map(|m| CloseHandle(m)).is_ok() }

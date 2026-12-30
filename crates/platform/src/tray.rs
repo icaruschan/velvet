@@ -529,9 +529,9 @@ unsafe fn forward_appbar(w: WPARAM, c: &COPYDATASTRUCT) -> LRESULT {
 /// work at all, which some programs do not survive.
 const TASKS: PCWSTR = w!("TaskbandHWND");
 /// Where the one of Explorer is noted on its taskbar while ours takes its place.
-const REAL: PCWSTR = w!("Smooth.Tasks");
+const REAL: PCWSTR = w!("Velvet.Tasks");
 /// The class of ours, and the window itself.
-const OURS: &str = "SmoothTasks";
+const OURS: &str = "VelvetTasks";
 static LIST: AtomicIsize = AtomicIsize::new(0);
 /// `ITaskbarList3::SetOverlayIcon`: a window and its icon. Like the icons themselves, not documented.
 const OVERLAY: u32 = WM_USER + 79;

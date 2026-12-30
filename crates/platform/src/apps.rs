@@ -343,8 +343,9 @@ fn unplated<'a>(names: impl Iterator<Item = &'a str>, stem: &str, px: u32, light
         let number = |mark: &str| marks.iter().find_map(|m| m.strip_prefix(mark)?.parse::<u32>().ok());
         // Without a size of its own it is 44 pixels, times the scale.
         let size = number("targetsize-").unwrap_or_else(|| number("scale-").unwrap_or(100) * 44 / 100);
-        // The smallest ones are too coarse to be better than a plate.
-        (marks.contains(&form) && !other && size >= 24).then_some((size, n))
+        // Keep 16 px icons eligible when requesting small native sizes; larger sizes avoid coarse ones.
+        let min_size = if px <= 20 { 16 } else { 24 };
+        (marks.contains(&form) && !other && size >= min_size).then_some((size, n))
     });
     // The next bigger one, or else the biggest there is.
     fits.min_by_key(|(size, _)| if *size >= px { (0, *size) } else { (1, u32::MAX - size) }).map(|f| f.1)
@@ -419,12 +420,16 @@ fn drawn(it: &IShellItem, px: i32) -> Option<Pixels> {
             return in_file(PCWSTR(path.as_ptr()), index, px);
         }
         let mut h = HICON::default();
+        if px <= 20 {
+            let _ = x.Extract(PCWSTR(path.as_ptr()), index as u32, None, Some(&mut h), (px.max(16) as u32) << 16);
+        }
         // Nothing comes back for a size the program does not have, and the usual way puts a frame around a small icon.
-        for s in [px, 128, 64, 48, 32] {
-            x.Extract(PCWSTR(path.as_ptr()), index as u32, Some(&mut h), None, s as u32).ok()?;
+        let order = if px <= 20 { [px, 32, 48, 64, 128] } else { [px, 128, 64, 48, 32] };
+        for s in order {
             if !h.is_invalid() {
                 break;
             }
+            x.Extract(PCWSTR(path.as_ptr()), index as u32, Some(&mut h), None, s as u32).ok()?;
         }
         let p = image::from_hicon(h);
         let _ = DestroyIcon(h);
@@ -433,8 +438,13 @@ fn drawn(it: &IShellItem, px: i32) -> Option<Pixels> {
 }
 fn in_file(path: impl Param<PCWSTR>, index: i32, px: i32) -> Option<Pixels> {
     unsafe {
+        let param = path.param();
+        let path = param.abi();
         let mut h = HICON::default();
-        SHDefExtractIconW(path, index, 0, Some(&mut h), None, px as u32).ok().ok()?;
+        let small = px <= 20 && SHDefExtractIconW(path, index, 0, None, Some(&mut h), (px.max(16) as u32) << 16).ok().is_ok() && !h.is_invalid();
+        if !small {
+            SHDefExtractIconW(path, index, 0, Some(&mut h), None, px as u32).ok().ok()?;
+        }
         let p = image::from_hicon(h);
         let _ = DestroyIcon(h);
         p
@@ -705,7 +715,7 @@ fn start_layout() -> Option<String> {
     let path = std::env::temp_dir().join(format!("smooth-{}-start.json", std::process::id()));
     let mut c = Command::new(crate::util::system(r"WindowsPowerShell\v1.0\powershell.exe"));
     // The path is not a part of the command, so nothing in it can be taken for one.
-    c.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "Export-StartLayout -Path $env:SMOOTH_LAYOUT"]).env("SMOOTH_LAYOUT", &path);
+    c.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "Export-StartLayout -Path $env:VELVET_LAYOUT"]).env("VELVET_LAYOUT", &path);
     let c = c.creation_flags(windows::Win32::System::Threading::CREATE_NO_WINDOW.0).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     let mut p = c.spawn().ok()?;
     for _ in 0..200 {

@@ -175,12 +175,20 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.cfg.bar.backing = Backing::Always;
             return Some(vec![]);
         }
-        "bar-airplane" | "bar-charging" | "bar-saver" | "bar-low" => {
+        "bar-airplane" | "bar-charging" | "bar-saver" | "bar-low" | "bar-power-cue" | "bar-power-low" => {
             let b = st.battery.as_mut()?;
             match name {
                 "bar-airplane" => st.net.flight = true,
                 "bar-charging" => (b.charging, b.plugged) = (true, true),
                 "bar-saver" => (b.percent, b.saver) = (18, true),
+                "bar-power-cue" => {
+                    (b.percent, b.charging, b.plugged, b.minutes) = (78, true, true, Some(42));
+                    st.power_cue = Some(PowerCue { kind: PowerKind::Plugged, percent: 78, charging: true, minutes: Some(42), until: std::time::Instant::now() + std::time::Duration::from_secs(60) });
+                }
+                "bar-power-low" => {
+                    (b.percent, b.charging, b.plugged, b.minutes) = (15, false, false, Some(28));
+                    st.power_cue = Some(PowerCue { kind: PowerKind::Low, percent: 15, charging: false, minutes: Some(28), until: std::time::Instant::now() + std::time::Duration::from_secs(60) });
+                }
                 _ => b.percent = 8,
             }
             return Some(vec![]);
@@ -866,7 +874,8 @@ fn source(st: &State, sh: &Shared, mut ctx: Ctx, w: &What) -> Rect {
     let (edge, screen) = (st.cfg.bar.edge, (ctx.w, ctx.h));
     let s = edge.seat(screen, r);
     let n = if *w == What::Start { 0.0 } else { 2.0 };
-    edge.place(screen, Seat { at: s.at + 5.0 + n * views::bar::SLOT, len: views::bar::SLOT, ..s })
+    let slot = st.cfg.bar.slot_width();
+    edge.place(screen, Seat { at: s.at + 5.0 + n * slot, len: slot, ..s })
 }
 fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], open: Option<&What>, screen: (f32, f32), scale: f32, scroll: f32) -> Result<(u32, u32, Vec<u8>)> {
     let sh = &gfx.shared;
@@ -909,7 +918,7 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], open: Option<&What>, screen: 
                 let sunk = edge.inward(if whole { -layout::sink(st) } else { 0.0 });
                 for (i, r) in &all {
                     let (r, what) = (r.offset(cut.0 + sunk.0, cut.1 + sunk.1), What::Island(*i));
-                    if !whole || edge.turn((r.w, r.h)).1 > views::bar::PILL_H {
+                    if !whole || edge.turn((r.w, r.h)).1 > st.cfg.bar.pill_height() {
                         glass(p, st, r, views::radius(st, &what, (r.w, r.h)));
                     }
                     view(p, st, ctx, &what, r, 0.0);
