@@ -95,6 +95,45 @@ pub struct Shape {
     pub radius: f32,
 }
 
+/// Optional per-surface background mode override.
+#[derive(Clone)]
+pub enum SurfaceMode {
+    Match,
+    Live,
+    Wallpaper(Option<CompositionBrush>),
+    /// Tint, rim, and shadow only (no backdrop blur).
+    Clear,
+    /// Pure floating content (no backdrop, tint, rim, or shadow).
+    Transparent,
+    Solid,
+}
+
+/// Optional per-surface glass overrides layered over the shared `GlassStyle`.
+#[derive(Clone)]
+pub struct GlassOpts {
+    /// Blur strength in pixels (9.0 matches the default live backdrop floor).
+    pub blur: f32,
+    pub mode: SurfaceMode,
+    pub tint: Option<(Color, Color)>,
+    pub rim: Option<[(f32, Color); 3]>,
+}
+
+impl Default for GlassOpts {
+    fn default() -> Self {
+        Self { blur: 9.0, mode: SurfaceMode::Match, tint: None, rim: None }
+    }
+}
+
+/// The symmetrical 3-stop 1 px glass rim (`#50808080 → #50404040 → #50808080`).
+pub fn glass_rim_stops() -> [(f32, Color); 3] {
+    let a = 0x50 as f32 / 255.0;
+    [
+        (0.0, smooth_shapes::color::rgb(0x808080).alpha(a)),
+        (0.25, smooth_shapes::color::rgb(0x404040).alpha(a)),
+        (1.0, smooth_shapes::color::rgb(0x808080).alpha(a)),
+    ]
+}
+
 pub struct Glass {
     gfx: Rc<Gfx>,
     pub root: ContainerVisual,
@@ -114,6 +153,7 @@ pub struct Glass {
     visible: Cell<bool>,
     pressed: Cell<bool>,
     bare: Cell<bool>,
+    flat: Cell<bool>,
     lifted: Cell<(f32, f32)>,
     fade_until: Cell<Option<Instant>>,
     /// Blurs what other glass of the same window shows underneath.
@@ -194,6 +234,7 @@ impl Glass {
             visible: Cell::new(false),
             pressed: Cell::new(false),
             bare: Cell::new(false),
+            flat: Cell::new(false),
             lifted: Cell::new((0.0, 0.0)),
             fade_until: Cell::new(None),
             frost: RefCell::new(None),
@@ -218,36 +259,95 @@ impl Glass {
     }
 
     pub fn style(&self, s: &GlassStyle, p: &Palette) -> Result<()> {
+        self.style_with(s, p, &GlassOpts::default())
+    }
+
+    pub fn style_with(&self, s: &GlassStyle, p: &Palette, opts: &GlassOpts) -> Result<()> {
         let c = &self.gfx.compositor;
-        match &s.backdrop {
-            Backdrop::Live => {
-                if let Ok(behind) = c.CreateHostBackdropBrush() {
-                    // Raw blur washes colours out; put some life back.
-                    let src = CompositionEffectSourceParameter::Create(h!("behind"))?;
-                    let fx = Effect::saturation(src.cast::<IGraphicsEffectSource>()?, if p.dark { 1.55 } else { 1.35 });
-                    let brush = c.CreateEffectFactory(&fx)?.CreateBrush()?;
-                    brush.SetSourceParameter(h!("behind"), &behind)?;
-                    self.backdrop.SetBrush(&brush)?;
+        let transparent = matches!(opts.mode, SurfaceMode::Transparent) && p.edge.is_none();
+        if transparent {
+            self.backdrop.SetIsVisible(false)?;
+            self.tint.SetIsVisible(false)?;
+            self.rim.SetIsVisible(false)?;
+            self.shadow.SetIsVisible(false)?;
+            if let Some(f) = &*self.frost.borrow() {
+                f.SetIsVisible(false)?;
+            }
+            return Ok(());
+        }
+        self.tint.SetIsVisible(true)?;
+        self.rim.SetIsVisible(true)?;
+
+        let effective_live;
+        let use_wall_stretch;
+        match &opts.mode {
+            SurfaceMode::Clear if p.edge.is_none() => {
+                effective_live = false;
+                use_wall_stretch = false;
+                self.backdrop.SetIsVisible(false)?;
+            }
+            SurfaceMode::Solid => {
+                effective_live = false;
+                use_wall_stretch = false;
+                self.backdrop.SetIsVisible(true)?;
+                self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(p.solid))?)?;
+            }
+            SurfaceMode::Wallpaper(custom) => {
+                self.backdrop.SetIsVisible(true)?;
+                if let Some(b) = custom {
+                    effective_live = false;
+                    use_wall_stretch = true;
+                    self.backdrop.SetBrush(b)?;
+                } else if let Backdrop::Wallpaper(b) = &s.backdrop {
+                    effective_live = false;
+                    use_wall_stretch = true;
+                    self.backdrop.SetBrush(b)?;
                 } else {
+                    effective_live = false;
+                    use_wall_stretch = false;
                     self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(p.solid))?)?;
                 }
             }
-            Backdrop::Wallpaper(b) => self.backdrop.SetBrush(b)?,
-            Backdrop::Solid => self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(p.solid))?)?,
+            SurfaceMode::Live => {
+                effective_live = true;
+                use_wall_stretch = false;
+                self.backdrop.SetIsVisible(true)?;
+                self.set_live_backdrop(p, opts.blur)?;
+            }
+            SurfaceMode::Match | SurfaceMode::Clear | SurfaceMode::Transparent => {
+                self.backdrop.SetIsVisible(true)?;
+                match &s.backdrop {
+                    Backdrop::Live => {
+                        effective_live = true;
+                        use_wall_stretch = false;
+                        self.set_live_backdrop(p, opts.blur)?;
+                    }
+                    Backdrop::Wallpaper(b) => {
+                        effective_live = false;
+                        use_wall_stretch = true;
+                        self.backdrop.SetBrush(b)?;
+                    }
+                    Backdrop::Solid => {
+                        effective_live = false;
+                        use_wall_stretch = false;
+                        self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(p.solid))?)?;
+                    }
+                }
+            }
         }
+
         if let Some(f) = &*self.frost.borrow() {
-            let live = matches!(s.backdrop, Backdrop::Live);
-            if live {
+            if effective_live {
                 let src = CompositionEffectSourceParameter::Create(h!("below"))?;
                 let brush = c.CreateEffectFactory(&Effect::blur(src.cast::<IGraphicsEffectSource>()?, s.shadow_reach * 0.6))?.CreateBrush()?;
                 brush.SetSourceParameter(h!("below"), &c.CreateBackdropBrush()?)?;
                 f.SetBrush(&brush)?;
             }
-            f.SetIsVisible(live)?;
+            f.SetIsVisible(effective_live)?;
         }
         // The wallpaper is drawn as if the sprite were the whole screen.
         let expr = |e: &HSTRING| self.expr(e);
-        if let Backdrop::Wallpaper(_) = s.backdrop {
+        if use_wall_stretch {
             self.backdrop.StopAnimation(h!("Offset"))?;
             self.backdrop.StopAnimation(h!("Size"))?;
             self.backdrop.SetOffset(Vector3::default())?;
@@ -256,27 +356,58 @@ impl Glass {
             self.backdrop.StartAnimation(h!("Offset"), &expr(h!("Vector3(g.px - g.w * g.ax, g.py - g.h * g.ay, 0)"))?)?;
             self.backdrop.StartAnimation(h!("Size"), &expr(h!("Vector2(g.w, g.h)"))?)?;
         }
+        let tint_pair = opts.tint.unwrap_or(p.tint);
         let tint = c.CreateLinearGradientBrush()?;
         tint.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
         tint.SetEndPoint(Vector2 { X: 0.0, Y: 1.0 })?;
-        tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(p.tint.0))?)?;
-        tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(p.tint.1))?)?;
+        tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(tint_pair.0))?)?;
+        tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(tint_pair.1))?)?;
         self.tint.SetBrush(&tint)?;
 
         let rim = c.CreateLinearGradientBrush()?;
         rim.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
         rim.SetEndPoint(Vector2 { X: 0.0, Y: 1.0 })?;
-        rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(p.rim.0))?)?;
-        rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(p.rim.1))?)?;
         let line = self.rim.Shapes()?.GetAt(0)?.cast::<CompositionSpriteShape>()?;
+        if let Some(stops) = opts.rim.filter(|_| p.edge.is_none()).or_else(|| (p.glass_rim && p.edge.is_none()).then(glass_rim_stops)) {
+            let list = rim.ColorStops()?;
+            for (offset, col) in stops {
+                list.Append(&c.CreateColorGradientStopWithOffsetAndColor(offset, ui_color(col))?)?;
+            }
+            line.SetStrokeThickness(1.0)?;
+        } else {
+            rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(p.rim.0))?)?;
+            rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(p.rim.1))?)?;
+            line.SetStrokeThickness(if p.edge.is_some() { 2.0 } else { 1.0 })?;
+        }
         line.SetStrokeBrush(&rim)?;
-        line.SetStrokeThickness(if p.edge.is_some() { 2.0 } else { 1.0 })?;
 
         let Some(shadow) = &s.shadow else { return self.shadow.SetBrush(None::<&CompositionBrush>) };
+        self.shadow.SetIsVisible(!self.flat.get())?;
         self.shadow.SetBrush(shadow)?;
         let (r, (dx, dy)) = (s.shadow_reach, s.shadow_drop);
         self.shadow.StartAnimation(h!("Offset"), &expr(&HSTRING::from(format!("Vector3(g.px - g.w * g.ax - {}, g.py - g.h * g.ay - {}, 0)", r - dx, r - dy)))?)?;
         self.shadow.StartAnimation(h!("Size"), &expr(&HSTRING::from(format!("Vector2(g.w + {}, g.h + {})", r * 2.0, r * 2.0)))?)
+    }
+
+    fn set_live_backdrop(&self, p: &Palette, blur: f32) -> Result<()> {
+        let c = &self.gfx.compositor;
+        if let Ok(behind) = c.CreateHostBackdropBrush() {
+            // Raw blur washes colours out; put some life back, and optionally chain extra Gaussian blur above the 9 px floor.
+            let src = CompositionEffectSourceParameter::Create(h!("behind"))?;
+            let sat = Effect::saturation(src.cast::<IGraphicsEffectSource>()?, if p.dark { 1.55 } else { 1.35 });
+            let extra = (blur - 9.0).max(0.0);
+            let brush = if extra > 0.0 {
+                let fx = Effect::blur(sat.cast::<IGraphicsEffectSource>()?, extra);
+                c.CreateEffectFactory(&fx).and_then(|f| f.CreateBrush()).or_else(|_| c.CreateEffectFactory(&sat)?.CreateBrush())?
+            } else {
+                c.CreateEffectFactory(&sat)?.CreateBrush()?
+            };
+            brush.SetSourceParameter(h!("behind"), &behind)?;
+            self.backdrop.SetBrush(&brush)?;
+        } else {
+            self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(p.solid))?)?;
+        }
+        Ok(())
     }
 
     pub fn resize_overlay(&self, w: f32, h: f32) -> Result<()> {
@@ -387,6 +518,7 @@ impl Glass {
     }
     /// It ends where windows begin, so it throws no shadow on them.
     pub fn flat(&self) -> Result<()> {
+        self.flat.set(true);
         self.shadow.SetIsVisible(false)
     }
     /// Give way a little under the finger.

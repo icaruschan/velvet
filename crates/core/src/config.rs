@@ -135,7 +135,11 @@ choice!(
 choice!(Glass { Live, Wallpaper, Solid });
 choice!(
     /// The thin line around the glass.
-    Border { Normal, Clear, Off }
+    Border { Normal, Clear, Glass, Off }
+);
+choice!(
+    /// Background and blur mode for an individual island on the bar.
+    IslandBg { Global, Live, Wallpaper, Clear, Transparent, Solid }
 );
 choice!(
     /// Which windows trigger `Hide::Covered`.
@@ -453,8 +457,10 @@ pub struct Switcher {
 pub struct Look {
     pub theme: Theme,
     pub glass: Glass,
-    /// 0.3 (clear) – 0.95 (nearly solid).
+    /// 0.0 (ultra-clear) – 0.95 (nearly solid).
     pub tint: f32,
+    /// Blur strength in pixels (0 – 24): sets wallpaper blur radius and extra live blur above the default floor.
+    pub blur: f32,
     /// How dark the shadows are, in per cent. At 0 there are none.
     pub shadows: f32,
     /// How round the corners of islands and panels are, in per cent. At 0 they are square.
@@ -578,6 +584,8 @@ pub struct Bar {
     pub tray_hidden: Vec<String>,
     /// An arrow next to the pinned ones opens the others, instead of the quick settings.
     pub tray_arrow: bool,
+    /// Per-island glass/blur overrides (`Global` entries are omitted).
+    pub island_bg: BTreeMap<Island, IslandBg>,
 }
 
 /// Where a screen differs from the others. What is not said here follows the settings for all of them.
@@ -638,6 +646,16 @@ impl Bar {
     /// Whether an island that is on the bar is on that of this screen too.
     pub fn is_on(&self, i: Island, screen: &str) -> bool {
         self.screens.get(screen).is_none_or(|s| !s.without.contains(&i))
+    }
+    pub fn bg_of(&self, i: Island) -> IslandBg {
+        self.island_bg.get(&i).copied().unwrap_or(IslandBg::Global)
+    }
+    pub fn set_bg(&mut self, i: Island, bg: IslandBg) {
+        if bg == IslandBg::Global {
+            self.island_bg.remove(&i);
+        } else {
+            self.island_bg.insert(i, bg);
+        }
     }
     /// The rows of the bar, in the order in which they are on the screen.
     pub const ZONES: [Zone; 3] = [Zone::Left, Zone::Middle, Zone::Right];
@@ -794,6 +812,7 @@ impl Bar {
         self.recent = self.recent.min(Bar::RECENT_MAX);
         self.icon_size = if self.icon_size.is_finite() { self.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
         self.button_width = if self.button_width.is_finite() { self.button_width.clamp(Bar::BUTTON_WIDTH_MIN, Bar::BUTTON_WIDTH_MAX).round() } else { 42.0 };
+        self.island_bg.retain(|_, v| *v != IslandBg::Global);
     }
 }
 
@@ -1173,12 +1192,18 @@ impl Default for General {
         }
     }
 }
+impl Look {
+    pub const TINT_MIN: f32 = 0.0;
+    pub const TINT_MAX: f32 = 0.95;
+    pub const BLUR_MAX: f32 = 24.0;
+}
 impl Default for Look {
     fn default() -> Self {
         Self {
             theme: Theme::Auto,
             glass: Glass::Live,
             tint: 0.62,
+            blur: 9.0,
             shadows: 100.0,
             corners: 100.0,
             border: Border::Normal,
@@ -1259,6 +1284,7 @@ impl Default for Bar {
             by_tray: vec![],
             tray_hidden: vec![],
             tray_arrow: false,
+            island_bg: BTreeMap::new(),
         }
     }
 }
@@ -1494,7 +1520,8 @@ impl Config {
         if let Some(pins) = &mut self.bar.start_pins {
             pins.repair();
         }
-        self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.62 };
+        self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(Look::TINT_MIN, Look::TINT_MAX) } else { 0.62 };
+        self.look.blur = if self.look.blur.is_finite() { self.look.blur.clamp(0.0, Look::BLUR_MAX).round() } else { 9.0 };
         for part in [&mut self.look.shadows, &mut self.look.corners] {
             *part = if part.is_finite() { part.clamp(0.0, 100.0).round() } else { 100.0 };
         }
@@ -2008,12 +2035,27 @@ mod tests {
     }
     #[test]
     fn values_are_clamped() {
-        let c = Config::parse("[look]\ntint = 9.0\naccent = \"red\"\n[alerts]\nseconds = 0\n");
-        assert_eq!((c.look.tint, c.look.accent.as_str(), c.alerts.seconds), (0.95, "", 2));
+        let c = Config::parse("[look]\ntint = 9.0\nblur = 99.0\naccent = \"red\"\n[alerts]\nseconds = 0\n");
+        assert_eq!((c.look.tint, c.look.blur, c.look.accent.as_str(), c.alerts.seconds), (0.95, 24.0, "", 2));
         for (key, part) in [("shadows", (|l| l.shadows) as fn(&Look) -> f32), ("corners", |l| l.corners)] {
             let of = |v: &str| part(&Config::parse(&format!("[look]\n{key} = {v}")).look);
             assert_eq!(["0", "35.4", "-3", "1000.0", "nan", "\"dark\""].map(of), [0.0, 35.0, 0.0, 100.0, 100.0, 100.0]);
         }
         assert_eq!(Config::parse("[look]\naccent = \"windows\"\n").look.accent, "windows");
+    }
+
+    #[test]
+    fn island_bg_blur_and_low_tint_round_trip() {
+        let mut c = Config::parse("[look]\ntint = 0.15\nblur = 20.0\nborder = \"glass\"\n[bar.island_bg]\napps = \"transparent\"\npill = \"clear\"\nstatus = \"global\"\n");
+        assert!((c.look.tint - 0.15).abs() < 1e-4);
+        assert_eq!((c.look.blur, c.look.border), (20.0, Border::Glass));
+        assert_eq!(c.bar.bg_of(Island::Apps), IslandBg::Transparent);
+        assert_eq!(c.bar.bg_of(Island::Pill), IslandBg::Clear);
+        assert_eq!(c.bar.bg_of(Island::Status), IslandBg::Global);
+        assert!(!c.bar.island_bg.contains_key(&Island::Status));
+        c.bar.set_bg(Island::Apps, IslandBg::Global);
+        assert!(!c.bar.island_bg.contains_key(&Island::Apps));
+        assert_eq!(Config::parse("[look]\ntint = -1.0\nblur = -5.0\n").look.tint, 0.0);
+        assert_eq!(Config::parse("[look]\nblur = -5.0\n").look.blur, 0.0);
     }
 }

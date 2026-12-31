@@ -162,6 +162,8 @@ pub struct Palette {
     pub solid: Color,
     /// The border of the glass, top and bottom.
     pub rim: (Color, Color),
+    /// Use the 3-stop symmetrical glass rim and subtle 1 px inner element borders.
+    pub glass_rim: bool,
     /// Set in a contrast theme: shapes get this outline, because a faint fill does not show them there.
     pub edge: Option<Color>,
     pub good: Color,
@@ -172,7 +174,7 @@ pub struct Palette {
 impl Palette {
     pub fn new(dark: bool, accent: Color, strength: f32) -> Self {
         let (h, _, _) = accent.hsl();
-        let strength = strength.clamp(0.3, 0.95);
+        let strength = strength.clamp(0.0, 0.95);
         let on_accent = if accent.contrast(rgb(0x101014)) >= accent.contrast(Color::WHITE) { rgb(0x101014) } else { Color::WHITE };
         if dark {
             let base = Color::from_hsl(h, 0.16, 0.075);
@@ -193,6 +195,7 @@ impl Palette {
                 tint: (base.alpha(strength), deep.alpha((strength + 0.08).min(0.97))),
                 solid: Color::from_hsl(h, 0.10, 0.09),
                 rim: (Color::WHITE.alpha(0.16), Color::WHITE.alpha(0.048)),
+                glass_rim: false,
                 edge: None,
                 good: rgb(0x4ade80),
                 warn: rgb(0xfbbf24),
@@ -222,6 +225,7 @@ impl Palette {
                 tint: (base.alpha(strength), base.mix(Color::from_hsl(h, 0.35, 0.9), 0.6).alpha((strength + 0.06).min(0.97))),
                 solid: Color::from_hsl(h, 0.16, 0.95),
                 rim: (Color::WHITE.alpha(0.7), Color::WHITE.alpha(0.21)),
+                glass_rim: false,
                 edge: None,
                 good: rgb(0x16a34a),
                 warn: rgb(0xb45309),
@@ -250,6 +254,7 @@ impl Palette {
             tint: (c.window, c.window),
             solid: c.window,
             rim: (c.text, c.text),
+            glass_rim: false,
             edge: Some(c.text),
             good: c.text,
             warn,

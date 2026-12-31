@@ -1181,14 +1181,54 @@ pub struct Surface {
     pub rect: Rect,
 }
 
+fn preview_frost(dark: bool) -> ((Color, Color), [(f32, Color); 3]) {
+    let tint = if dark {
+        let c = smooth_core::color::rgb(0x1f1f1f).alpha(0.15);
+        (c, c)
+    } else {
+        let c = smooth_core::color::rgb(0xf3f3f3).alpha(0.28);
+        (c, c)
+    };
+    (tint, smooth_compose::glass::glass_rim_stops())
+}
+
+pub(crate) fn glass_opts(st: &State, what: &What, wall: Option<&CompositionBrush>) -> smooth_compose::glass::GlassOpts {
+    use smooth_compose::glass::{GlassOpts, SurfaceMode};
+    use smooth_core::config::IslandBg;
+    let mode = match what {
+        What::Island(i) => match st.cfg.bar.bg_of(*i) {
+            IslandBg::Global => SurfaceMode::Match,
+            IslandBg::Live => SurfaceMode::Live,
+            IslandBg::Wallpaper => SurfaceMode::Wallpaper(wall.cloned()),
+            IslandBg::Clear => SurfaceMode::Clear,
+            IslandBg::Transparent => SurfaceMode::Transparent,
+            IslandBg::Solid => SurfaceMode::Solid,
+        },
+        _ => SurfaceMode::Match,
+    };
+    let frosted = matches!(what, What::Windows(_))
+        || (st.pal.glass_rim && matches!(what, What::Menu(_) | What::Tip(_) | What::Switcher));
+    let (tint, rim) = if frosted && st.pal.edge.is_none() {
+        let (t, r) = preview_frost(st.pal.dark);
+        (Some(t), Some(r))
+    } else {
+        (None, None)
+    };
+    GlassOpts { blur: st.cfg.look.blur, mode, tint, rim }
+}
+
+pub(crate) fn style_surface(glass: &Glass, style: &GlassStyle, st: &State, what: &What, wall: Option<&CompositionBrush>) -> Result<()> {
+    glass.style_with(style, &st.pal, &glass_opts(st, what, wall))
+}
+
 impl Surface {
     /// `anchor`: the point that stays while the glass grows.
-    pub fn new(cx: &Cx, style: &GlassStyle, overlay: (f32, f32), what: &What, r: Rect, anchor: (f32, f32)) -> Result<Surface> {
+    pub fn new(cx: &Cx, style: &GlassStyle, wall: Option<&CompositionBrush>, overlay: (f32, f32), what: &What, r: Rect, anchor: (f32, f32)) -> Result<Surface> {
         let glass = Glass::new(cx.gfx, overlay)?;
         if matches!(what, What::Menu(_) | What::StartFolder(_)) {
             glass.over()?;
         }
-        glass.style(style, &cx.st.pal)?;
+        style_surface(&glass, style, cx.st, what, wall)?;
         glass.set_anchor(anchor.0, anchor.1)?;
         let mut s = Surface { what: what.clone(), key: views::key(cx.st, what, cx.ctx.monitor), swapped: false, page: Page::new(cx, &glass)?, glass, old: vec![], rect: r };
         s.glass.move_to(s.shape(cx, r), None)?;
@@ -1278,9 +1318,13 @@ impl Surface {
         self.rect = r;
         self.glass.move_to(self.shape(cx, r), spring)
     }
+    /// Re-apply glass styling when an island expands into a panel or collapses back.
+    pub fn restyle_glass(&self, cx: &Cx, style: &GlassStyle, wall: Option<&CompositionBrush>) -> Result<()> {
+        style_surface(&self.glass, style, cx.st, &self.what, wall)
+    }
     /// Colours or sizes changed: start over, without a transition.
-    pub fn redo(&mut self, cx: &Cx, style: &GlassStyle) -> Result<()> {
-        self.glass.style(style, &cx.st.pal)?;
+    pub fn redo(&mut self, cx: &Cx, style: &GlassStyle, wall: Option<&CompositionBrush>) -> Result<()> {
+        style_surface(&self.glass, style, cx.st, &self.what, wall)?;
         for (p, _) in self.old.drain(..) {
             p.remove(&self.glass);
         }
@@ -1355,5 +1399,17 @@ mod tests {
         assert_eq!(ring_spring(s, true), None);
         assert_eq!(ring_spring(None, false), None);
         assert_eq!(ring_spring(None, true), None);
+    }
+
+    #[test]
+    fn preview_frost_matches_requested_glass_tokens() {
+        let ((dt0, dt1), rim) = preview_frost(true);
+        assert_eq!(dt0, dt1);
+        assert_eq!(dt0.hex(), "#1f1f1f");
+        assert!((dt0.a - 0.15).abs() < 1e-4);
+        assert_eq!(rim.map(|(o, _)| o), [0.0, 0.25, 1.0]);
+        assert_eq!(rim.iter().map(|(_, c)| c.hex()).collect::<Vec<_>>(), vec!["#808080", "#404040", "#808080"]);
+        let ((lt, _), _) = preview_frost(false);
+        assert_eq!(lt.hex(), "#f3f3f3");
     }
 }

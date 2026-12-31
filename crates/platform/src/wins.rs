@@ -311,16 +311,23 @@ pub fn minimized(h: isize) -> bool {
 pub fn is_consent(h: isize) -> bool {
     minimized(h) && class(hwnd(h)) == "Credential Dialog Xaml Host"
 }
+/// Route minimized window restores through `WM_SYSCOMMAND(SC_RESTORE)` so Windhawk's
+/// MacOS Minimize Animation hook runs instead of being bypassed by `ShowWindowAsync`.
+pub static GENIE: AtomicBool = AtomicBool::new(false);
+
 pub fn activate(h: isize) {
     unsafe {
         let w = hwnd(h);
-        // Windows refuses this for programs that run as administrator, but lets us switch to them,
-        // which brings them back as well. The question of Windows about an administrator takes neither, only the
-        // command of its own menu.
-        if IsIconic(w).as_bool() && !ShowWindowAsync(w, SW_RESTORE).as_bool() {
-            let _ = PostMessageW(Some(w), WM_SYSCOMMAND, WPARAM(SC_RESTORE as usize), LPARAM(0));
-            crate::util::foreground(w);
-            SwitchToThisWindow(w, true);
+        // Windows refuses `ShowWindowAsync` for programs that run as administrator, and Windhawk's
+        // MacOS Minimize Animation only hooks `SC_RESTORE`/`ShowWindow(SW_RESTORE)` (not `ShowWindowAsync`).
+        // `PostMessageW(SC_RESTORE)` stays non-blocking while hitting the restore hook cleanly.
+        if IsIconic(w).as_bool() {
+            let posted = GENIE.load(Relaxed) && PostMessageW(Some(w), WM_SYSCOMMAND, WPARAM(SC_RESTORE as usize), LPARAM(0)).is_ok();
+            if !posted && !ShowWindowAsync(w, SW_RESTORE).as_bool() {
+                let _ = PostMessageW(Some(w), WM_SYSCOMMAND, WPARAM(SC_RESTORE as usize), LPARAM(0));
+                crate::util::foreground(w);
+                SwitchToThisWindow(w, true);
+            }
         }
     }
     front(h);

@@ -194,6 +194,7 @@ pub enum Slide {
     App(String),
     Seek,
     Tint,
+    Blur,
     Shadows,
     Corners,
     IconSize,
@@ -1026,6 +1027,10 @@ impl State {
         self.pal = Palette::new(dark, accent, look.tint);
         let line = match look.border {
             Border::Normal => return,
+            Border::Glass => {
+                self.pal.glass_rim = true;
+                return;
+            }
             Border::Clear if dark => Color::WHITE.alpha(0.45),
             Border::Clear => Color::BLACK.alpha(0.30),
             Border::Off => Color::WHITE.alpha(0.0),

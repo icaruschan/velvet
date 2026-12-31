@@ -56,7 +56,8 @@ pub(super) fn tray_icon(ui: &mut Ui, i: usize, q: Rect) {
     } else {
         ui.picture(&IconRef::File(format!("tray:{i}")), q.center(16.0, 16.0));
     }
-    let s = ui.spot(q, &tip, 11.0, Act::Tray(i));
+    let glow = if ui.c.glass_rim { 7.0 } else { 11.0 };
+    let s = ui.spot(q, &tip, glow, Act::Tray(i));
     s.alt = Act::TrayMenu(i);
     s.tip = Some(tip);
     s.drag = Some(key);

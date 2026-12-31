@@ -238,10 +238,10 @@ fn swatch(t: &str) -> Option<smooth_core::color::Color> {
 pub fn radius(st: &State, what: &What, (w, h): (f32, f32)) -> f32 {
     let round = match what {
         What::Island(_) => (w.min(h) / 2.0).min(24.0),
-        What::Menu(_) | What::Widget(smooth_core::config::Island::Tray) => 18.0,
+        What::Widget(smooth_core::config::Island::Tray) => 18.0,
         What::Carried(_) => 15.0,
-        What::Tip(_) => 11.0,
-        What::Widget(_) | What::Weather | What::Calendar | What::Windows(_) | What::Note => 24.0,
+        What::Tip(_) | What::Menu(_) | What::Switcher | What::Windows(_) => 20.0,
+        What::Widget(_) | What::Weather | What::Calendar | What::Note => 24.0,
         _ => 28.0,
     };
     round * st.cfg.look.corners / 100.0

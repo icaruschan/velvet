@@ -579,14 +579,20 @@ impl<'a, 'p> Ui<'a, 'p> {
     }
 }
 
-/// In a contrast theme the outline shows the shape, and the fill is the background text is meant for.
+/// In a contrast theme the outline shows the shape; with `Border::Glass`, faint cards gain a subtle 1 px inner rim.
 fn plate(p: &Painter, c: &Palette, r: Rect, radius: f32, col: Color) {
     match c.edge {
         Some(e) => {
             p.fill(r, radius, c.solid);
             p.stroke(r, radius, 1.0, e);
         }
-        None => p.fill(r, radius, col),
+        None => {
+            p.fill(r, radius, col);
+            if c.glass_rim && col.a > 0.0 && r.w >= 16.0 && r.h >= 16.0 {
+                let rim = smooth_core::color::rgb(0x707070).alpha(0x50 as f32 / 255.0);
+                p.stroke(r.inset(0.5, 0.5), (radius - 0.5).max(0.0), 1.0, rim);
+            }
+        }
     }
 }
 

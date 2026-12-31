@@ -351,6 +351,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "look.theme",
             "look.glass",
             "look.tint",
+            "look.blur",
             "look.shadows",
             "look.corners",
             "look.border",
@@ -389,6 +390,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "bar.order",
             "bar.left",
             "bar.right",
+            "bar.island_bg",
             "bar.meters",
             "bar.disk",
             "bar.drive",
@@ -598,13 +600,18 @@ fn look(l: &mut List) {
         }
         if let Some(q) = l.row(tr("Tint"), tr("How strongly the glass is coloured"), 230.0) {
             let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
-            l.ui.slider(r, (cfg.look.tint - 0.3) / 0.65, None, tr("Tint"), Slide::Tint);
+            l.ui.slider(r, (cfg.look.tint / Look::TINT_MAX).clamp(0.0, 1.0), None, tr("Tint"), Slide::Tint);
         }
+        l.amount(tr("Blur"), &format!("{} px", cfg.look.blur.round() as i32), (cfg.look.blur / Look::BLUR_MAX).clamp(0.0, 1.0), Slide::Blur);
         l.amount(tr("Shadows"), &percent(cfg.look.shadows), cfg.look.shadows / 100.0, Slide::Shadows);
     }
     l.amount(tr("Round corners"), &percent(cfg.look.corners), cfg.look.corners / 100.0, Slide::Corners);
     if own {
-        l.pick(tr("Border"), "", picks!(cfg.look.border, look.border; tr("Off") => Border::Off, tr("Normal") => Border::Normal, tr("Clearer") => Border::Clear));
+        l.pick(
+            tr("Border"),
+            "",
+            picks!(cfg.look.border, look.border; tr("Off") => Border::Off, tr("Normal") => Border::Normal, tr("Clearer") => Border::Clear, tr("Glass") => Border::Glass),
+        );
     }
     l.pick(
         tr("Save power"),
@@ -868,6 +875,29 @@ fn islands(l: &mut List) {
         c.bar.tray_arrow ^= true;
         c.bar.place_tray();
     });
+    if st.contrast.is_none() {
+        l.section(tr("Island background"));
+        l.note(tr("Set blur or transparency per island. None removes the background completely."));
+        for i in cfg.bar.islands().filter(|i| *i != Island::Tray || cfg.bar.has_tray()) {
+            let now = cfg.bar.bg_of(i);
+            let choices = [
+                (tr("Auto"), IslandBg::Global),
+                (tr("Live"), IslandBg::Live),
+                (tr("Wall"), IslandBg::Wallpaper),
+                (tr("Clear"), IslandBg::Clear),
+                (tr("None"), IslandBg::Transparent),
+                (tr("Solid"), IslandBg::Solid),
+            ];
+            let items: Vec<_> = choices
+                .iter()
+                .map(|(label, bg)| {
+                    let bg = *bg;
+                    (*label, now == bg, Rc::new(move |c: &mut Config| c.bar.set_bg(i, bg)) as Change)
+                })
+                .collect();
+            l.pick(island_name(i), "", &items);
+        }
+    }
     l.section(island_name(Island::Status));
     let symbol = |l: &mut List, name: &str, s: Symbol| {
         let on = cfg.status.shows(s);

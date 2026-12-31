@@ -343,6 +343,8 @@ pub struct App {
     pub revealed: Option<isize>,
     /// Keep the bar revealed until this instant (set by `WinMac.Dock.GenieReveal.v1`).
     reveal_until: Option<Instant>,
+    /// Pause topmost `s.raise()` on window activation while a Genie ghost is likely in flight.
+    genie_quiet_until: Option<Instant>,
     pub game: bool,
     /// Windows is in Xbox mode, which has no place for a taskbar.
     xbox: bool,
@@ -545,6 +547,7 @@ impl App {
             reached: vec![],
             revealed: None,
             reveal_until: None,
+            genie_quiet_until: None,
             game: false,
             xbox: false,
             explorer: taskbar::main_bar(),
@@ -1263,8 +1266,11 @@ impl App {
             Ev::Reveal(show, hold_ms) => {
                 if let Some(m) = self.screens.iter().find(|s| s.show == show).map(|s| s.m.id) {
                     let hold = hold_ms.max(400);
+                    let now = Instant::now();
+                    let until = now + Duration::from_millis(hold);
                     self.revealed = Some(m);
-                    self.reveal_until = Some(Instant::now() + Duration::from_millis(hold));
+                    self.reveal_until = Some(until);
+                    self.genie_quiet_until = Some(self.genie_quiet_until.map_or(until, |t| t.max(until)));
                     self.aside();
                     self.aim();
                     self.after(Tick::Look, hold + 50);
@@ -1360,6 +1366,7 @@ impl App {
     }
 
     fn shell(&mut self, code: u32, h: isize) {
+        const DESTROYED: u32 = 2;
         const ACTIVATED: [u32; 2] = [4, 0x8004];
         /// The title or the icon of a window is another one.
         const REDRAW: u32 = 6;
@@ -1367,6 +1374,10 @@ impl App {
         const LANGUAGE: u32 = 8;
         if code == LANGUAGE {
             return self.look_at_keyboard();
+        }
+        if code == DESTROYED && self.st.cfg.bar.genie && self.st.owner.contains_key(&h) {
+            let until = Instant::now() + Duration::from_millis(450);
+            self.genie_quiet_until = Some(self.genie_quiet_until.map_or(until, |t| t.max(until)));
         }
         if code == FLASH && self.pass_to(h) {
             return;
@@ -1383,12 +1394,15 @@ impl App {
         }
         if ACTIVATED.contains(&code) {
             self.activated();
-            // Nothing of ours goes above what has just taken the whole screen: a game may lose it again over that.
-            let full = wins::fullscreen(wins::foreground());
-            for s in self.screens.iter().filter(|s| full != Some(s.m.id)) {
-                // A tray app's own popup must be free to appear over Quick settings.
-                if !self.tray_menu.as_ref().is_some_and(|menu| menu.input == s.input) {
-                    s.raise();
+            let has_overlay = self.shown.panel.is_some() || self.shown.menu.is_some();
+            if should_raise_on_activate(self.st.cfg.bar.genie, self.genie_quiet_until, has_overlay, Instant::now()) {
+                // Nothing of ours goes above what has just taken the whole screen: a game may lose it again over that.
+                let full = wins::fullscreen(wins::foreground());
+                for s in self.screens.iter().filter(|s| full != Some(s.m.id)) {
+                    // A tray app's own popup must be free to appear over Quick settings.
+                    if !self.tray_menu.as_ref().is_some_and(|menu| menu.input == s.input) {
+                        s.raise();
+                    }
                 }
             }
         }
@@ -1501,13 +1515,16 @@ impl App {
     /// Tell Windows where the icons of the windows are, so that they go there when they are minimised.
     fn aim(&self) {
         let ours = self.st.cfg.general.replace_taskbar && !self.run.trial && self.visible && !self.game;
+        let genie = ours && self.st.cfg.bar.genie;
+        wins::GENIE.store(genie, std::sync::atomic::Ordering::Relaxed);
         let at = |w: &wins::Win| {
             let monitor = if self.st.cfg.bar.all_screens { w.monitor } else { self.st.main };
-            let icon = self.screens.iter().find(|s| s.m.id == monitor)?.icon(self.st.owner.get(&w.hwnd)?)?;
+            let screen = self.screens.iter().find(|s| s.m.id == monitor)?;
+            let owner = self.st.owner.get(&w.hwnd)?;
+            let icon = if genie { screen.genie_icon(&self.st, owner) } else { screen.icon(owner) }?;
             Some((w.hwnd, icon))
         };
         win::aim(self.st.wins.iter().filter(|_| ours).filter_map(at).collect());
-        let genie = ours && self.st.cfg.bar.genie;
         for s in &self.screens {
             s.sync_genie(&self.st, genie);
         }
@@ -2059,21 +2076,26 @@ impl App {
     fn wallpaper_glass(&self) -> bool {
         self.st.cfg.look.glass == Glass::Wallpaper || (self.st.cfg.look.glass == Glass::Live && (!util::live_glass() || self.st.saving()))
     }
+    fn needs_wallpaper_blur(&self) -> bool {
+        self.wallpaper_glass() || self.st.cfg.bar.island_bg.values().any(|b| *b == smooth_core::config::IslandBg::Wallpaper)
+    }
     pub fn restyle(&mut self) {
         let solid = self.solid();
-        let use_wall = self.wallpaper_glass();
+        let global_wall = self.wallpaper_glass();
+        let want_wall = self.needs_wallpaper_blur();
         for s in &mut self.screens {
-            let wall = self.walls.get(&s.m.id).filter(|_| use_wall);
-            let _ = s.restyle(&self.st, self.motion, solid, wall);
+            let wall = self.walls.get(&s.m.id).filter(|_| want_wall);
+            let _ = s.restyle(&self.st, self.motion, solid, global_wall, wall);
         }
         self.dirty = topic::ALL;
     }
     pub fn wallpaper(&self) {
-        let glass = self.wallpaper_glass();
+        let want_blur = self.needs_wallpaper_blur();
         // The accent colour needs the main screen only.
-        let n = if glass || self.st.cfg.bar.zone(Island::Wallpaper).is_some() { self.screens.len() } else { 1 };
+        let n = if want_blur || self.st.cfg.bar.zone(Island::Wallpaper).is_some() { self.screens.len() } else { 1 };
         let v = self.screens.iter().take(n).map(|s| (s.m.id, s.m.x, s.m.y, s.m.w, s.m.h)).collect();
-        jobs::wallpaper(&self.link, v, glass);
+        let blur = want_blur.then_some(self.st.cfg.look.blur.round() as usize);
+        jobs::wallpaper(&self.link, v, blur);
     }
 
     /// The screens that get a bar. Notes on the way which ones there are to choose from.
@@ -3585,12 +3607,12 @@ impl App {
         }
         self.unsaved.config = true;
         self.after(Tick::Save, 400);
-        if was.look != now.look || was.general.language != now.general.language || was.bar.round_icons != now.bar.round_icons {
+        if was.look != now.look || was.general.language != now.general.language || was.bar.round_icons != now.bar.round_icons || was.bar.island_bg != now.bar.island_bg {
             if was.look.font != now.look.font {
                 self.gfx.shared.set_family(&now.look.font);
             }
             self.look();
-            if (was.look.glass, was.look.saving) != (now.look.glass, now.look.saving) {
+            if (was.look.glass, was.look.saving, was.look.blur) != (now.look.glass, now.look.saving, now.look.blur) || was.bar.island_bg != now.bar.island_bg {
                 self.wallpaper();
             }
             self.after(Tick::Restyle, 25);
@@ -3863,6 +3885,10 @@ fn active_levels(listening: bool, playing: bool, incoming: [f32; os::audio::BAND
     (listening && playing).then_some(incoming)
 }
 
+fn should_raise_on_activate(genie: bool, quiet_until: Option<Instant>, has_overlay: bool, now: Instant) -> bool {
+    !(genie && !has_overlay && quiet_until.is_some_and(|t| t > now))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3972,5 +3998,17 @@ mod tests {
         assert!(!power_source_changed(base, Some(bat(80, true, false, false, Some(240)))));
         assert!(!power_source_changed(base, Some(bat(81, true, false, false, None))));
         assert!(!power_source_changed(None, None));
+    }
+
+    #[test]
+    fn raise_pauses_only_while_genie_is_in_flight_without_overlay() {
+        let now = Instant::now();
+        let later = Some(now + Duration::from_millis(300));
+        let past = Some(now - Duration::from_millis(1));
+        assert!(!should_raise_on_activate(true, later, false, now));
+        assert!(should_raise_on_activate(true, later, true, now));
+        assert!(should_raise_on_activate(true, past, false, now));
+        assert!(should_raise_on_activate(true, None, false, now));
+        assert!(should_raise_on_activate(false, later, false, now));
     }
 }

@@ -441,7 +441,7 @@ fn genie_point(target: isize) -> isize {
     let Some((_, r)) = all.iter().find(|i| (i.0 as u32) == (target as u32)) else { return 0 };
     pack_point(((r[0] as i32 + r[2] as i32) / 2) as i16, ((r[1] as i32 + r[3] as i32) / 2) as i16)
 }
-/// Publish `WinMac.Dock.Genie*` properties so Windhawk MacOS Minimize Animation targets Smooth.
+/// Publish `WinMac.Dock.Genie*` properties so Windhawk MacOS Minimize Animation targets Velvet.
 pub fn set_genie(win: isize, edge: smooth_core::config::Edge, center: (i16, i16), icon_px: i32) {
     use smooth_core::config::Edge;
     let code = match edge {
@@ -456,13 +456,20 @@ pub fn set_genie(win: isize, edge: smooth_core::config::Edge, center: (i16, i16)
         let _ = SetPropW(h, w!("WinMac.Dock.GenieCenter.v2"), Some(HANDLE(pack_point(center.0, center.1) as *mut _)));
         let _ = SetPropW(h, w!("WinMac.Dock.GenieIconPixels.v2"), Some(HANDLE(icon_px.clamp(0, 256) as isize as *mut _)));
         let _ = SetPropW(h, w!("WinMac.Dock.GenieLookup.v3"), Some(HANDLE(1isize as *mut _)));
+        let _ = SetPropW(h, w!("WinMac.Dock.GenieMaterial.v3"), Some(HANDLE(win as *mut _)));
     }
 }
 /// Remove `WinMac.Dock.Genie*` properties from `win`.
 pub fn clear_genie(win: isize) {
     let h = hwnd(win);
     unsafe {
-        for name in [w!("WinMac.Dock.GenieEdge.v2"), w!("WinMac.Dock.GenieCenter.v2"), w!("WinMac.Dock.GenieIconPixels.v2"), w!("WinMac.Dock.GenieLookup.v3")] {
+        for name in [
+            w!("WinMac.Dock.GenieEdge.v2"),
+            w!("WinMac.Dock.GenieCenter.v2"),
+            w!("WinMac.Dock.GenieIconPixels.v2"),
+            w!("WinMac.Dock.GenieLookup.v3"),
+            w!("WinMac.Dock.GenieMaterial.v3"),
+        ] {
             let _ = RemovePropW(h, name);
         }
     }
