@@ -467,7 +467,12 @@ impl Overlay {
             done = done.and(s.redo(&cx, &self.style, self.wall_brush.as_ref()));
         }
         if let Some(b) = &self.band {
-            let opts = smooth_compose::glass::GlassOpts { blur: st.cfg.look.blur, ..Default::default() };
+            let opts = smooth_compose::glass::GlassOpts {
+                blur: st.cfg.look.blur,
+                saturation: st.cfg.look.saturation,
+                rim_strength: st.cfg.look.rim_strength,
+                ..Default::default()
+            };
             b.style_with(&self.style, &st.pal, &opts)?;
         }
         self.target = None;
@@ -532,7 +537,9 @@ impl Overlay {
     /// Live glass is blurred together with what lies around it, but only as far as there is glass in the same window. The
     /// islands would get brighter or darker whenever something opens above them, so a point of it lies there at all times.
     fn feel(&self, st: &State) -> Result<()> {
-        let live = (matches!(self.style.backdrop, Backdrop::Live) || st.cfg.bar.island_bg.values().any(|b| *b == smooth_core::config::IslandBg::Live)) && self.side == Side::Here;
+        let live = !st.dwm_saver
+            && (matches!(self.style.backdrop, Backdrop::Live) || st.cfg.bar.island_bg.values().any(|b| *b == smooth_core::config::IslandBg::Live))
+            && self.side == Side::Here;
         if live {
             let (all, off) = (self.whole_screen(), (layout::strip(st) + REACH - 2.0) * self.scale);
             let r = self.edge.place(all, Seat { at: self.edge.turn(all).0 / 2.0, off, ..Default::default() });
@@ -548,7 +555,12 @@ impl Overlay {
         let (whole, time) = (self.whole(st), motion.popover());
         if whole && self.band.is_none() {
             let b = Glass::new(&self.gfx, (self.m.w as f32, self.m.h as f32))?;
-            let opts = smooth_compose::glass::GlassOpts { blur: st.cfg.look.blur, ..Default::default() };
+            let opts = smooth_compose::glass::GlassOpts {
+                blur: st.cfg.look.blur,
+                saturation: st.cfg.look.saturation,
+                rim_strength: st.cfg.look.rim_strength,
+                ..Default::default()
+            };
             b.style_with(&self.style, &st.pal, &opts)?;
             b.flat()?;
             self.bars.Children()?.InsertAtBottom(&b.root)?;

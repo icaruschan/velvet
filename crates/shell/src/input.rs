@@ -959,10 +959,14 @@ impl App {
             }
             Slide::Tint => self.set(|c| c.look.tint = (v * Look::TINT_MAX * 100.0).round() / 100.0),
             Slide::Blur => self.set(|c| c.look.blur = (v * Look::BLUR_MAX).round()),
+            Slide::Saturation => self.set(|c| c.look.saturation = (v * Look::SAT_MAX / 5.0).round() * 5.0),
+            Slide::RimStrength => self.set(|c| c.look.rim_strength = (v * Look::RIM_MAX / 5.0).round() * 5.0),
+            Slide::PopupTint => self.set(|c| c.look.popup_tint = (v * Look::TINT_MAX * 100.0).round() / 100.0),
             Slide::Growth => self.set(|c| c.bar.growth = ((Bar::GROWTH_MIN + (Bar::GROWTH_MAX - Bar::GROWTH_MIN) * v) * 20.0).round() / 20.0),
             Slide::Recent => self.set(|c| c.bar.recent = (Bar::RECENT_MAX as f32 * v).round() as u8),
             Slide::Shadows => self.set(|c| c.look.shadows = (v * 20.0).round() * 5.0),
             Slide::Corners => self.set(|c| c.look.corners = (v * 20.0).round() * 5.0),
+            Slide::Bounce => self.set(|c| c.look.bounce = (v * Look::BOUNCE_MAX / 5.0).round() * 5.0),
             Slide::IconSize => self.set(|c| c.bar.icon_size = (Bar::ICON_SIZE_MIN + (Bar::ICON_SIZE_MAX - Bar::ICON_SIZE_MIN) * v).round()),
             Slide::ButtonWidth => self.set(|c| c.bar.button_width = (Bar::BUTTON_WIDTH_MIN + (Bar::BUTTON_WIDTH_MAX - Bar::BUTTON_WIDTH_MIN) * v).round()),
         }

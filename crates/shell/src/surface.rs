@@ -1181,12 +1181,12 @@ pub struct Surface {
     pub rect: Rect,
 }
 
-fn preview_frost(dark: bool) -> ((Color, Color), [(f32, Color); 3]) {
+fn preview_frost(dark: bool, popup_tint: f32) -> ((Color, Color), [(f32, Color); 3]) {
     let tint = if dark {
-        let c = smooth_core::color::rgb(0x1f1f1f).alpha(0.15);
+        let c = smooth_core::color::rgb(0x1f1f1f).alpha(popup_tint.clamp(0.0, 0.95));
         (c, c)
     } else {
-        let c = smooth_core::color::rgb(0xf3f3f3).alpha(0.28);
+        let c = smooth_core::color::rgb(0xf3f3f3).alpha((popup_tint + 0.13).clamp(0.0, 0.95));
         (c, c)
     };
     (tint, smooth_compose::glass::glass_rim_stops())
@@ -1198,6 +1198,7 @@ pub(crate) fn glass_opts(st: &State, what: &What, wall: Option<&CompositionBrush
     let mode = match what {
         What::Island(i) => match st.cfg.bar.bg_of(*i) {
             IslandBg::Global => SurfaceMode::Match,
+            IslandBg::Live if st.dwm_saver => SurfaceMode::Wallpaper(wall.cloned()),
             IslandBg::Live => SurfaceMode::Live,
             IslandBg::Wallpaper => SurfaceMode::Wallpaper(wall.cloned()),
             IslandBg::Clear => SurfaceMode::Clear,
@@ -1206,15 +1207,23 @@ pub(crate) fn glass_opts(st: &State, what: &What, wall: Option<&CompositionBrush
         },
         _ => SurfaceMode::Match,
     };
-    let frosted = matches!(what, What::Windows(_))
-        || (st.pal.glass_rim && matches!(what, What::Menu(_) | What::Tip(_) | What::Switcher));
+    let frosted = st.cfg.look.popup_frost
+        && (matches!(what, What::Windows(_))
+            || (st.pal.glass_rim && matches!(what, What::Menu(_) | What::Tip(_) | What::Switcher)));
     let (tint, rim) = if frosted && st.pal.edge.is_none() {
-        let (t, r) = preview_frost(st.pal.dark);
+        let (t, r) = preview_frost(st.pal.dark, st.cfg.look.popup_tint);
         (Some(t), Some(r))
     } else {
         (None, None)
     };
-    GlassOpts { blur: st.cfg.look.blur, mode, tint, rim }
+    GlassOpts {
+        blur: st.cfg.look.blur,
+        saturation: st.cfg.look.saturation,
+        rim_strength: st.cfg.look.rim_strength,
+        mode,
+        tint,
+        rim,
+    }
 }
 
 pub(crate) fn style_surface(glass: &Glass, style: &GlassStyle, st: &State, what: &What, wall: Option<&CompositionBrush>) -> Result<()> {
@@ -1403,13 +1412,13 @@ mod tests {
 
     #[test]
     fn preview_frost_matches_requested_glass_tokens() {
-        let ((dt0, dt1), rim) = preview_frost(true);
+        let ((dt0, dt1), rim) = preview_frost(true, 0.15);
         assert_eq!(dt0, dt1);
         assert_eq!(dt0.hex(), "#1f1f1f");
         assert!((dt0.a - 0.15).abs() < 1e-4);
         assert_eq!(rim.map(|(o, _)| o), [0.0, 0.25, 1.0]);
         assert_eq!(rim.iter().map(|(_, c)| c.hex()).collect::<Vec<_>>(), vec!["#808080", "#404040", "#808080"]);
-        let ((lt, _), _) = preview_frost(false);
+        let ((lt, _), _) = preview_frost(false, 0.15);
         assert_eq!(lt.hex(), "#f3f3f3");
     }
 }

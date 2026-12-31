@@ -1303,14 +1303,22 @@ impl App {
                 }
             }
             Ev::Power => {
+                let dwm_was = self.st.dwm_saver;
+                self.st.dwm_saver = util::energy_saver();
                 if self.power() {
                     self.refresh_power();
+                }
+                if self.st.dwm_saver != dwm_was {
+                    self.restyle();
+                    self.wallpaper();
                 }
             }
             Ev::Saver(bit, on) => {
                 let was = self.st.saving();
+                let dwm_was = self.st.dwm_saver;
                 self.st.saver = self.st.saver & !bit | if on { bit } else { 0 };
-                if self.st.saving() != was {
+                self.st.dwm_saver = util::energy_saver();
+                if self.st.saving() != was || self.st.dwm_saver != dwm_was {
                     self.look();
                     self.restyle();
                     self.wallpaper();
@@ -2052,6 +2060,7 @@ impl App {
             c => Color::parse(c).map(|c| if dark { smooth_core::color::readable(c) } else { c }),
         };
         let accent = accent.unwrap_or(self.st.accent);
+        self.st.dwm_saver = util::energy_saver();
         self.motion = Motion {
             style: if cfg.look.style == MotionStyle::Calm || self.st.saving() { Style::Calm } else { Style::Springy },
             speed: match cfg.look.speed {
@@ -2059,6 +2068,7 @@ impl App {
                 MotionSpeed::Normal => Speed::Normal,
                 MotionSpeed::Snappy => Speed::Snappy,
             },
+            bounce: cfg.look.bounce.round().clamp(0.0, smooth_core::config::Look::BOUNCE_MAX) as u8,
             reduced: !self.st.moves(),
         };
         let round = cfg.bar.round_icons;
@@ -2074,10 +2084,11 @@ impl App {
         !self.st.look.transparency || self.st.contrast.is_some() || self.st.cfg.look.glass == Glass::Solid
     }
     fn wallpaper_glass(&self) -> bool {
-        self.st.cfg.look.glass == Glass::Wallpaper || (self.st.cfg.look.glass == Glass::Live && (!util::live_glass() || self.st.saving()))
+        self.st.cfg.look.glass == Glass::Wallpaper || (self.st.cfg.look.glass == Glass::Live && (!util::live_glass() || self.st.saving() || self.st.dwm_saver))
     }
     fn needs_wallpaper_blur(&self) -> bool {
-        self.wallpaper_glass() || self.st.cfg.bar.island_bg.values().any(|b| *b == smooth_core::config::IslandBg::Wallpaper)
+        self.wallpaper_glass()
+            || self.st.cfg.bar.island_bg.values().any(|b| *b == smooth_core::config::IslandBg::Wallpaper || (self.st.dwm_saver && *b == smooth_core::config::IslandBg::Live))
     }
     pub fn restyle(&mut self) {
         let solid = self.solid();

@@ -349,19 +349,13 @@ fn keys_of(p: Page) -> &'static [&'static str] {
         ],
         Page::Look => &[
             "look.theme",
-            "look.glass",
-            "look.tint",
-            "look.blur",
-            "look.shadows",
-            "look.corners",
-            "look.border",
             "look.accent",
             "look.font",
             "look.animations",
             "look.style",
+            "look.bounce",
             "look.speed",
             "look.marquee",
-            "look.saving",
             "look.album_colour",
         ],
         Page::Bar => &[
@@ -385,12 +379,23 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "bar.backing",
             "bar.locked",
             "bar.scrolling",
+            "look.glass",
+            "look.tint",
+            "look.blur",
+            "look.saturation",
+            "look.shadows",
+            "look.corners",
+            "look.border",
+            "look.rim_strength",
+            "look.popup_frost",
+            "look.popup_tint",
+            "look.saving",
+            "bar.island_bg",
         ],
         Page::Islands => &[
             "bar.order",
             "bar.left",
             "bar.right",
-            "bar.island_bg",
             "bar.meters",
             "bar.disk",
             "bar.drive",
@@ -576,16 +581,14 @@ fn stand_ins(l: &mut List) {
     }
 }
 
-fn look(l: &mut List) {
+fn glass_controls(l: &mut List) {
     let st = l.ui.st;
     let cfg = &st.cfg;
-    l.section(tr("Glass"));
-    // What would change nothing is not there, and the reason is.
+    l.section(tr("Glass and blur"));
     let own = st.contrast.is_none();
     if !own {
         l.note(tr("A contrast theme is switched on in Windows, so its colours are used here too."));
     } else {
-        l.pick(tr("Theme"), "", picks!(cfg.look.theme, look.theme; tr("Dark") => Theme::Dark, tr("Light") => Theme::Light, tr("Like Windows") => Theme::Auto));
         if st.look.transparency {
             l.pick(
                 tr("Background"),
@@ -594,30 +597,73 @@ fn look(l: &mut List) {
             );
             if cfg.look.glass == Glass::Live && st.saving() {
                 l.note(tr("Power is being saved, so the glass is made from the wallpaper for now."));
+            } else if st.dwm_saver && (cfg.look.glass == Glass::Live || cfg.bar.island_bg.values().any(|b| *b == IslandBg::Live)) {
+                l.note(tr("Windows Energy saver disables live blur, so wallpaper glass is used instead."));
             }
         } else {
             l.note(tr("Transparency effects are switched off in Windows, so the glass is solid."));
         }
-        if let Some(q) = l.row(tr("Tint"), tr("How strongly the glass is coloured"), 230.0) {
-            let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
-            l.ui.slider(r, (cfg.look.tint / Look::TINT_MAX).clamp(0.0, 1.0), None, tr("Tint"), Slide::Tint);
-        }
+        l.amount(tr("Tint"), &percent((cfg.look.tint * 100.0).round() as i32), (cfg.look.tint / Look::TINT_MAX).clamp(0.0, 1.0), Slide::Tint);
         l.amount(tr("Blur"), &format!("{} px", cfg.look.blur.round() as i32), (cfg.look.blur / Look::BLUR_MAX).clamp(0.0, 1.0), Slide::Blur);
-        l.amount(tr("Shadows"), &percent(cfg.look.shadows), cfg.look.shadows / 100.0, Slide::Shadows);
+        l.amount(tr("Saturation"), &percent(cfg.look.saturation.round() as i32), (cfg.look.saturation / Look::SAT_MAX).clamp(0.0, 1.0), Slide::Saturation);
+        l.amount(tr("Shadows"), &percent(cfg.look.shadows.round() as i32), cfg.look.shadows / 100.0, Slide::Shadows);
     }
-    l.amount(tr("Round corners"), &percent(cfg.look.corners), cfg.look.corners / 100.0, Slide::Corners);
+    l.amount(tr("Round corners"), &percent(cfg.look.corners.round() as i32), cfg.look.corners / 100.0, Slide::Corners);
     if own {
         l.pick(
             tr("Border"),
             "",
             picks!(cfg.look.border, look.border; tr("Off") => Border::Off, tr("Normal") => Border::Normal, tr("Clearer") => Border::Clear, tr("Glass") => Border::Glass),
         );
+        if cfg.look.border != Border::Off {
+            l.amount(tr("Rim strength"), &percent(cfg.look.rim_strength.round() as i32), (cfg.look.rim_strength / Look::RIM_MAX).clamp(0.0, 1.0), Slide::RimStrength);
+        }
+        l.toggle(tr("Frosted popups"), tr("Light frosted glass on window previews and menus"), cfg.look.popup_frost, |c| c.look.popup_frost ^= true);
+        if cfg.look.popup_frost {
+            l.amount(tr("Popup tint"), &percent((cfg.look.popup_tint * 100.0).round() as i32), (cfg.look.popup_tint / Look::TINT_MAX).clamp(0.0, 1.0), Slide::PopupTint);
+        }
     }
     l.pick(
         tr("Save power"),
         tr("Calmer, with the wallpaper as glass"),
         picks!(cfg.look.saving, look.saving; tr("Like Windows") => Saving::Windows, tr("Always") => Saving::Always, tr("Never") => Saving::Never),
     );
+    if own {
+        l.section(tr("Island background"));
+        l.note(tr("Set blur or transparency per island. None removes the background completely."));
+        for i in cfg.bar.islands().filter(|i| *i != Island::Tray || cfg.bar.has_tray()) {
+            let now = cfg.bar.bg_of(i);
+            let choices = [
+                (tr("Auto"), IslandBg::Global),
+                (tr("Live"), IslandBg::Live),
+                (tr("Wall"), IslandBg::Wallpaper),
+                (tr("Clear"), IslandBg::Clear),
+                (tr("None"), IslandBg::Transparent),
+                (tr("Solid"), IslandBg::Solid),
+            ];
+            let items: Vec<_> = choices
+                .iter()
+                .map(|(label, bg)| {
+                    let bg = *bg;
+                    (*label, now == bg, Rc::new(move |c: &mut Config| c.bar.set_bg(i, bg)) as Change)
+                })
+                .collect();
+            l.pick(island_name(i), "", &items);
+        }
+    }
+}
+
+fn look(l: &mut List) {
+    let st = l.ui.st;
+    let cfg = &st.cfg;
+    l.section(tr("Glass"));
+    let own = st.contrast.is_none();
+    if !own {
+        l.note(tr("A contrast theme is switched on in Windows, so its colours are used here too."));
+    } else {
+        l.pick(tr("Theme"), "", picks!(cfg.look.theme, look.theme; tr("Dark") => Theme::Dark, tr("Light") => Theme::Light, tr("Like Windows") => Theme::Auto));
+    }
+    l.button(tr("Glass and blur"), tr("Tint, blur, saturation, rims and island backgrounds"), tr("Open"), Act::Open(What::Settings(Page::Bar)));
     if own {
         accent(l);
         l.toggle(tr("Colour from the album cover"), "", cfg.look.album_colour, |c| c.look.album_colour ^= true);
@@ -634,6 +680,9 @@ fn look(l: &mut List) {
         return;
     }
     l.pick(tr("Character"), "", picks!(cfg.look.style, look.style; tr("Springy") => MotionStyle::Springy, tr("Calm") => MotionStyle::Calm));
+    if cfg.look.style == MotionStyle::Springy {
+        l.amount(tr("Bounce"), &percent(cfg.look.bounce.round() as i32), (cfg.look.bounce / Look::BOUNCE_MAX).clamp(0.0, 1.0), Slide::Bounce);
+    }
     l.pick(tr("Speed"), "", picks!(cfg.look.speed, look.speed; tr("Relaxed") => MotionSpeed::Relaxed, tr("Normal") => MotionSpeed::Normal, tr("Snappy") => MotionSpeed::Snappy));
     l.toggle(tr("Scroll long titles"), "", cfg.look.marquee, |c| c.look.marquee ^= true);
 }
@@ -710,8 +759,8 @@ fn bar(l: &mut List) {
     }
     hiding_note(l, cfg.bar.hide);
     if cfg.bar.hide != Hide::Never || st.choice().iter().any(|d| cfg.bar.hide_on(&d.key) != Hide::Never) {
-        l.amount(tr("Reveal speed"), &percent(cfg.bar.show_speed), (cfg.bar.show_speed - Bar::HIDE_SPEED_MIN) / (Bar::HIDE_SPEED_MAX - Bar::HIDE_SPEED_MIN), Slide::ShowSpeed);
-        l.amount(tr("Hide speed"), &percent(cfg.bar.hide_speed), (cfg.bar.hide_speed - Bar::HIDE_SPEED_MIN) / (Bar::HIDE_SPEED_MAX - Bar::HIDE_SPEED_MIN), Slide::HideSpeed);
+        l.amount(tr("Reveal speed"), &percent(cfg.bar.show_speed.round() as i32), (cfg.bar.show_speed - Bar::HIDE_SPEED_MIN) / (Bar::HIDE_SPEED_MAX - Bar::HIDE_SPEED_MIN), Slide::ShowSpeed);
+        l.amount(tr("Hide speed"), &percent(cfg.bar.hide_speed.round() as i32), (cfg.bar.hide_speed - Bar::HIDE_SPEED_MIN) / (Bar::HIDE_SPEED_MAX - Bar::HIDE_SPEED_MIN), Slide::HideSpeed);
         l.toggle(tr("Glow at the screen edge"), "", cfg.bar.edge_glow, |c| c.bar.edge_glow ^= true);
         l.toggle(tr("Thin line while hidden"), tr("Shows where the bar comes out, and turns amber when a program wants you"), cfg.bar.line, |c| c.bar.line ^= true);
         l.toggle(tr("Come out when a program wants you"), tr("And stay until you have looked at it"), cfg.bar.on_alert, |c| c.bar.on_alert ^= true);
@@ -731,6 +780,7 @@ fn bar(l: &mut List) {
         l.toggle(tr("Floating panels"), tr("Open panels without moving the icons on the bar"), cfg.bar.floating_panels, |c| c.bar.floating_panels ^= true);
     }
     l.pick(tr("Mouse wheel over the bar"), "", picks!(cfg.bar.scrolling, bar.scrolling; tr("Volume") => Scrolling::Volume, tr("Switch desktops") => Scrolling::Desktops));
+    glass_controls(l);
     if cfg.bar.hide == Hide::Covered {
         let mut open: Vec<String> = st.wins.iter().filter_map(|w| st.owner.get(&w.hwnd).cloned()).collect();
         open.sort();
@@ -875,29 +925,6 @@ fn islands(l: &mut List) {
         c.bar.tray_arrow ^= true;
         c.bar.place_tray();
     });
-    if st.contrast.is_none() {
-        l.section(tr("Island background"));
-        l.note(tr("Set blur or transparency per island. None removes the background completely."));
-        for i in cfg.bar.islands().filter(|i| *i != Island::Tray || cfg.bar.has_tray()) {
-            let now = cfg.bar.bg_of(i);
-            let choices = [
-                (tr("Auto"), IslandBg::Global),
-                (tr("Live"), IslandBg::Live),
-                (tr("Wall"), IslandBg::Wallpaper),
-                (tr("Clear"), IslandBg::Clear),
-                (tr("None"), IslandBg::Transparent),
-                (tr("Solid"), IslandBg::Solid),
-            ];
-            let items: Vec<_> = choices
-                .iter()
-                .map(|(label, bg)| {
-                    let bg = *bg;
-                    (*label, now == bg, Rc::new(move |c: &mut Config| c.bar.set_bg(i, bg)) as Change)
-                })
-                .collect();
-            l.pick(island_name(i), "", &items);
-        }
-    }
     l.section(island_name(Island::Status));
     let symbol = |l: &mut List, name: &str, s: Symbol| {
         let on = cfg.status.shows(s);

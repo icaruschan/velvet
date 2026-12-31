@@ -42,8 +42,22 @@ impl IGraphicsEffectD2D1Interop_Impl for Effect_Impl {
     fn GetEffectId(&self) -> Result<GUID> {
         Ok(self.id)
     }
-    fn GetNamedPropertyMapping(&self, _: &PCWSTR, _: *mut u32, _: *mut GRAPHICS_EFFECT_PROPERTY_MAPPING) -> Result<()> {
-        Err(E_INVALIDARG.into())
+    fn GetNamedPropertyMapping(&self, name: &PCWSTR, index: *mut u32, mapping: *mut GRAPHICS_EFFECT_PROPERTY_MAPPING) -> Result<()> {
+        if self.id != CLSID_D2D1GaussianBlur {
+            return Err(E_INVALIDARG.into());
+        }
+        let prop = unsafe { name.to_string().unwrap_or_default() };
+        let mapped = match prop.as_str() {
+            "BlurAmount" => D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32,
+            "Optimization" => D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION.0 as u32,
+            "BorderMode" => D2D1_GAUSSIANBLUR_PROP_BORDER_MODE.0 as u32,
+            _ => return Err(E_INVALIDARG.into()),
+        };
+        unsafe {
+            *index = mapped;
+            *mapping = GRAPHICS_EFFECT_PROPERTY_MAPPING_DIRECT;
+        }
+        Ok(())
     }
     fn GetPropertyCount(&self) -> Result<u32> {
         Ok(self.values.len() as u32)

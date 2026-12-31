@@ -141,12 +141,20 @@ pub enum Speed {
 }
 
 /// Every duration and spring in the shell comes from here.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Motion {
     pub style: Style,
     pub speed: Speed,
+    /// Spring overshoot multiplier in per cent (`0` = critically damped, `100` = default, `150` = extra bouncy).
+    pub bounce: u8,
     /// No animations are wanted: everything arrives at once.
     pub reduced: bool,
+}
+
+impl Default for Motion {
+    fn default() -> Self {
+        Self { style: Style::Springy, speed: Speed::Normal, bounce: 100, reduced: false }
+    }
 }
 
 impl Motion {
@@ -157,11 +165,14 @@ impl Motion {
             Speed::Snappy => 1.4,
         }
     }
+    fn b(&self) -> f32 {
+        (self.bounce as f32 / 100.0).clamp(0.0, 1.5)
+    }
     fn spring(&self, omega: f32, zeta: f32) -> Option<Spring> {
         if self.reduced {
             return None;
         }
-        let zeta = if self.style == Style::Calm { 1.0 } else { zeta };
+        let zeta = if self.style == Style::Calm { 1.0 } else { (1.0 - (1.0 - zeta) * self.b()).clamp(0.28, 1.0) };
         Some(Spring::new(omega * self.k(), zeta))
     }
     fn time(&self, ms: f32) -> Duration {
@@ -217,7 +228,8 @@ impl Motion {
     /// gets faster, so it goes equally far back at any speed. What is close to the pointer goes further, and nothing where
     /// it is to be calm.
     pub fn run_up(&self, near: f32) -> Option<f32> {
-        self.sink().filter(|_| self.style != Style::Calm).map(|s| s.omega * (0.36 + 0.22 * near))
+        let b = self.b();
+        self.sink().filter(|_| self.style != Style::Calm && b > 0.0).map(|s| s.omega * (0.36 + 0.22 * near) * b)
     }
     /// Like `run_up`, scaled by a bar hide speed percentage (100 = default).
     pub fn bar_run_up(&self, near: f32, percent: f32) -> Option<f32> {
@@ -395,5 +407,19 @@ mod tests {
         assert_eq!(m.panel().unwrap().overshoot(), 0.0);
         assert_eq!(m.emerge(1.0).unwrap().overshoot(), 0.0);
         assert!(m.hop().is_zero());
+    }
+
+    #[test]
+    fn bounce_scales_overshoot_smoothly() {
+        let zero = Motion { bounce: 0, ..Default::default() };
+        let half = Motion { bounce: 50, ..Default::default() };
+        let norm = Motion::default();
+        let high = Motion { bounce: 150, ..Default::default() };
+        assert_eq!(zero.panel().unwrap().zeta, 1.0);
+        assert_eq!(zero.panel().unwrap().overshoot(), 0.0);
+        assert_eq!(zero.run_up(1.0), None);
+        assert!(half.panel().unwrap().overshoot() < norm.panel().unwrap().overshoot());
+        assert!(high.panel().unwrap().overshoot() > norm.panel().unwrap().overshoot());
+        assert!(high.bounce().unwrap().zeta >= 0.28);
     }
 }

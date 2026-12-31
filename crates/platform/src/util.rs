@@ -136,6 +136,11 @@ pub fn build() -> u32 {
 pub fn live_glass() -> bool {
     win11() || build() >= 19041 && !BLIND.load(Ordering::Relaxed)
 }
+/// Windows 11 24H2+ turns off DWM host-backdrop blur when "Always use energy saver" is on,
+/// even while `PowerManager::EnergySaverStatus` and `GetSystemPowerStatus` still report off.
+pub fn energy_saver() -> bool {
+    reg_u32(HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Power", "EnergySaverState") == Some(1)
+}
 /// Set when that call has failed.
 static BLIND: AtomicBool = AtomicBool::new(false);
 /// Let a new window of Windows 10 show what is behind it. Has to come before anything is drawn there. Says whether it worked.

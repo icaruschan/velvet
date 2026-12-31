@@ -459,18 +459,28 @@ pub struct Look {
     pub glass: Glass,
     /// 0.0 (ultra-clear) – 0.95 (nearly solid).
     pub tint: f32,
-    /// Blur strength in pixels (0 – 24): sets wallpaper blur radius and extra live blur above the default floor.
+    /// Blur strength in pixels (0 – 32): sets wallpaper blur radius and extra live blur above the 9 px floor.
     pub blur: f32,
+    /// Live backdrop saturation in per cent (0 – 250; 150 matches the default vibrancy).
+    pub saturation: f32,
     /// How dark the shadows are, in per cent. At 0 there are none.
     pub shadows: f32,
     /// How round the corners of islands and panels are, in per cent. At 0 they are square.
     pub corners: f32,
     pub border: Border,
+    /// Border rim opacity multiplier in per cent (0 – 200; 100 is default).
+    pub rim_strength: f32,
+    /// Apply frosted tint + 3-stop rim to multi-window previews (and menus/tips/Alt+Tab with `Border::Glass`).
+    pub popup_frost: bool,
+    /// Tint opacity for frosted popups and window previews (0.0 – 0.95).
+    pub popup_tint: f32,
     /// `#rrggbb`; empty follows the wallpaper.
     pub accent: String,
     pub font: String,
     pub animations: Animations,
     pub style: MotionStyle,
+    /// Spring bounce multiplier in per cent (`0` = critically damped, `100` = default, `150` = extra bouncy).
+    pub bounce: f32,
     pub speed: MotionSpeed,
     pub marquee: bool,
     pub saving: Saving,
@@ -1195,7 +1205,10 @@ impl Default for General {
 impl Look {
     pub const TINT_MIN: f32 = 0.0;
     pub const TINT_MAX: f32 = 0.95;
-    pub const BLUR_MAX: f32 = 24.0;
+    pub const BLUR_MAX: f32 = 32.0;
+    pub const SAT_MAX: f32 = 250.0;
+    pub const RIM_MAX: f32 = 200.0;
+    pub const BOUNCE_MAX: f32 = 150.0;
 }
 impl Default for Look {
     fn default() -> Self {
@@ -1204,13 +1217,18 @@ impl Default for Look {
             glass: Glass::Live,
             tint: 0.62,
             blur: 9.0,
+            saturation: 150.0,
             shadows: 100.0,
             corners: 100.0,
             border: Border::Normal,
+            rim_strength: 100.0,
+            popup_frost: true,
+            popup_tint: 0.15,
             accent: String::new(),
             font: String::new(),
             animations: Animations::Windows,
             style: MotionStyle::Springy,
+            bounce: 100.0,
             speed: MotionSpeed::Normal,
             saving: Saving::Windows,
             marquee: true,
@@ -1522,6 +1540,10 @@ impl Config {
         }
         self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(Look::TINT_MIN, Look::TINT_MAX) } else { 0.62 };
         self.look.blur = if self.look.blur.is_finite() { self.look.blur.clamp(0.0, Look::BLUR_MAX).round() } else { 9.0 };
+        self.look.saturation = if self.look.saturation.is_finite() { self.look.saturation.clamp(0.0, Look::SAT_MAX).round() } else { 150.0 };
+        self.look.rim_strength = if self.look.rim_strength.is_finite() { self.look.rim_strength.clamp(0.0, Look::RIM_MAX).round() } else { 100.0 };
+        self.look.popup_tint = if self.look.popup_tint.is_finite() { self.look.popup_tint.clamp(Look::TINT_MIN, Look::TINT_MAX) } else { 0.15 };
+        self.look.bounce = if self.look.bounce.is_finite() { self.look.bounce.clamp(0.0, Look::BOUNCE_MAX).round() } else { 100.0 };
         for part in [&mut self.look.shadows, &mut self.look.corners] {
             *part = if part.is_finite() { part.clamp(0.0, 100.0).round() } else { 100.0 };
         }
@@ -2035,8 +2057,8 @@ mod tests {
     }
     #[test]
     fn values_are_clamped() {
-        let c = Config::parse("[look]\ntint = 9.0\nblur = 99.0\naccent = \"red\"\n[alerts]\nseconds = 0\n");
-        assert_eq!((c.look.tint, c.look.blur, c.look.accent.as_str(), c.alerts.seconds), (0.95, 24.0, "", 2));
+        let c = Config::parse("[look]\ntint = 9.0\nblur = 99.0\nsaturation = 999.0\nrim_strength = 999.0\npopup_tint = -1.0\nbounce = 999.0\naccent = \"red\"\n[alerts]\nseconds = 0\n");
+        assert_eq!((c.look.tint, c.look.blur, c.look.saturation, c.look.rim_strength, c.look.popup_tint, c.look.bounce, c.look.accent.as_str(), c.alerts.seconds), (0.95, 32.0, 250.0, 200.0, 0.0, 150.0, "", 2));
         for (key, part) in [("shadows", (|l| l.shadows) as fn(&Look) -> f32), ("corners", |l| l.corners)] {
             let of = |v: &str| part(&Config::parse(&format!("[look]\n{key} = {v}")).look);
             assert_eq!(["0", "35.4", "-3", "1000.0", "nan", "\"dark\""].map(of), [0.0, 35.0, 0.0, 100.0, 100.0, 100.0]);

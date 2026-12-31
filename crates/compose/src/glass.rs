@@ -113,6 +113,10 @@ pub enum SurfaceMode {
 pub struct GlassOpts {
     /// Blur strength in pixels (9.0 matches the default live backdrop floor).
     pub blur: f32,
+    /// Live backdrop saturation percentage (150.0 = default vibrancy).
+    pub saturation: f32,
+    /// Border rim opacity multiplier percentage (100.0 = default).
+    pub rim_strength: f32,
     pub mode: SurfaceMode,
     pub tint: Option<(Color, Color)>,
     pub rim: Option<[(f32, Color); 3]>,
@@ -120,7 +124,7 @@ pub struct GlassOpts {
 
 impl Default for GlassOpts {
     fn default() -> Self {
-        Self { blur: 9.0, mode: SurfaceMode::Match, tint: None, rim: None }
+        Self { blur: 9.0, saturation: 150.0, rim_strength: 100.0, mode: SurfaceMode::Match, tint: None, rim: None }
     }
 }
 
@@ -312,7 +316,7 @@ impl Glass {
                 effective_live = true;
                 use_wall_stretch = false;
                 self.backdrop.SetIsVisible(true)?;
-                self.set_live_backdrop(p, opts.blur)?;
+                self.set_live_backdrop(p, opts.blur, opts.saturation)?;
             }
             SurfaceMode::Match | SurfaceMode::Clear | SurfaceMode::Transparent => {
                 self.backdrop.SetIsVisible(true)?;
@@ -320,7 +324,7 @@ impl Glass {
                     Backdrop::Live => {
                         effective_live = true;
                         use_wall_stretch = false;
-                        self.set_live_backdrop(p, opts.blur)?;
+                        self.set_live_backdrop(p, opts.blur, opts.saturation)?;
                     }
                     Backdrop::Wallpaper(b) => {
                         effective_live = false;
@@ -364,6 +368,8 @@ impl Glass {
         tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(tint_pair.1))?)?;
         self.tint.SetBrush(&tint)?;
 
+        let rim_scale = if p.edge.is_some() { 1.0 } else { (opts.rim_strength / 100.0).clamp(0.0, 2.0) };
+        let scale_a = |c: Color| c.alpha((c.a * rim_scale).clamp(0.0, 1.0));
         let rim = c.CreateLinearGradientBrush()?;
         rim.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
         rim.SetEndPoint(Vector2 { X: 0.0, Y: 1.0 })?;
@@ -371,12 +377,12 @@ impl Glass {
         if let Some(stops) = opts.rim.filter(|_| p.edge.is_none()).or_else(|| (p.glass_rim && p.edge.is_none()).then(glass_rim_stops)) {
             let list = rim.ColorStops()?;
             for (offset, col) in stops {
-                list.Append(&c.CreateColorGradientStopWithOffsetAndColor(offset, ui_color(col))?)?;
+                list.Append(&c.CreateColorGradientStopWithOffsetAndColor(offset, ui_color(scale_a(col)))?)?;
             }
             line.SetStrokeThickness(1.0)?;
         } else {
-            rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(p.rim.0))?)?;
-            rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(p.rim.1))?)?;
+            rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(scale_a(p.rim.0)))?)?;
+            rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(scale_a(p.rim.1)))?)?;
             line.SetStrokeThickness(if p.edge.is_some() { 2.0 } else { 1.0 })?;
         }
         line.SetStrokeBrush(&rim)?;
@@ -389,18 +395,24 @@ impl Glass {
         self.shadow.StartAnimation(h!("Size"), &expr(&HSTRING::from(format!("Vector2(g.w + {}, g.h + {})", r * 2.0, r * 2.0)))?)
     }
 
-    fn set_live_backdrop(&self, p: &Palette, blur: f32) -> Result<()> {
+    fn set_live_backdrop(&self, p: &Palette, blur: f32, saturation: f32) -> Result<()> {
         let c = &self.gfx.compositor;
         if let Ok(behind) = c.CreateHostBackdropBrush() {
-            // Raw blur washes colours out; put some life back, and optionally chain extra Gaussian blur above the 9 px floor.
-            let src = CompositionEffectSourceParameter::Create(h!("behind"))?;
-            let sat = Effect::saturation(src.cast::<IGraphicsEffectSource>()?, if p.dark { 1.55 } else { 1.35 });
+            // Follow WinRT AcrylicBrush order: blur the host backdrop BEFORE adjusting saturation.
+            let base_sat = if p.dark { 1.55 } else { 1.35 };
+            let amount = (base_sat * (saturation / 150.0)).clamp(0.0, 3.0);
             let extra = (blur - 9.0).max(0.0);
+            let make_sat = || -> Result<CompositionEffectBrush> {
+                let src = CompositionEffectSourceParameter::Create(h!("behind"))?;
+                c.CreateEffectFactory(&Effect::saturation(src.cast::<IGraphicsEffectSource>()?, amount))?.CreateBrush()
+            };
             let brush = if extra > 0.0 {
-                let fx = Effect::blur(sat.cast::<IGraphicsEffectSource>()?, extra);
-                c.CreateEffectFactory(&fx).and_then(|f| f.CreateBrush()).or_else(|_| c.CreateEffectFactory(&sat)?.CreateBrush())?
+                let src = CompositionEffectSourceParameter::Create(h!("behind"))?;
+                let blurred = Effect::blur(src.cast::<IGraphicsEffectSource>()?, extra);
+                let fx = Effect::saturation(blurred.cast::<IGraphicsEffectSource>()?, amount);
+                c.CreateEffectFactory(&fx).and_then(|f| f.CreateBrush()).or_else(|_| make_sat())?
             } else {
-                c.CreateEffectFactory(&sat)?.CreateBrush()?
+                make_sat()?
             };
             brush.SetSourceParameter(h!("behind"), &behind)?;
             self.backdrop.SetBrush(&brush)?;
