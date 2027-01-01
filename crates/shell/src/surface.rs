@@ -8,7 +8,7 @@ use smooth_compose::parts::{glide, push, soft_edges, Caret, Frame, Lens, Marquee
 use smooth_compose::play;
 use smooth_compose::reading::reads_rtl;
 use smooth_compose::{Gfx, Glass, GlassStyle, Layer, Shape};
-use smooth_core::color::Color;
+use smooth_core::color::{Color, Palette};
 use smooth_core::config::Edge;
 use smooth_core::date::Date;
 use smooth_core::start::{Target, Tile, Zone};
@@ -118,8 +118,7 @@ struct Body {
 }
 
 /// What shows where the pointer is: a light, or a frame in a contrast theme.
-fn hover(cx: &Cx, area: (f32, f32)) -> Result<Frame> {
-    let pal = &cx.st.pal;
+fn hover(cx: &Cx, area: (f32, f32), pal: &Palette) -> Result<Frame> {
     match pal.edge {
         Some(_) => Frame::new(cx.gfx, area, (2.0 * cx.scale).round(), pal.accent),
         None => Frame::new(cx.gfx, area, 0.0, pal.glow),
@@ -137,7 +136,7 @@ impl Body {
         clip.SetClip(&c.CreateInsetClip()?)?;
         let scroller = c.CreateContainerVisual()?;
         clip.Children()?.InsertAtTop(&scroller)?;
-        let hover = hover(cx, (a.w, total * k))?;
+        let hover = hover(cx, (a.w, total * k), &cx.st.pal)?;
         scroller.Children()?.InsertAtTop(&hover.visual)?;
         let thumb = c.CreateSpriteVisual()?;
         thumb.SetBrush(&c.CreateColorBrushWithColor(smooth_compose::glass::ui_color(cx.st.pal.faint))?)?;
@@ -468,12 +467,13 @@ pub struct Page {
     focus: Option<Frame>,
     caret: Option<Caret>,
     wave: Option<(Rect, Color, Wave)>,
-    marquee: Option<(Rect, String, Marquee)>,
+    marquee: Option<(Rect, String, Color, Marquee)>,
     verse: Option<(Rect, String, Verse)>,
     sprites: HashMap<String, Live>,
     /// On their way out: from where to take them, and when.
     gone: Vec<(ContainerVisual, Visual, Instant)>,
     turned: bool,
+    pal: Palette,
     /// Follows the pointer, so it is not told where to be.
     pub held: Option<String>,
     pub out: Out,
@@ -509,6 +509,7 @@ impl Page {
             sprites: HashMap::new(),
             gone: vec![],
             turned: false,
+            pal: cx.st.pal,
             held: None,
             out: Out::default(),
         })
@@ -574,7 +575,7 @@ impl Page {
 
     /// `at`: the glass' target in units of the interface. `swap`: another list under the same
     /// chrome, so the list cross-fades and starts at its top, however alike the two lists are.
-    fn paint(&mut self, cx: &Cx, glass: &Glass, w: &What, at: Rect, swap: bool) -> Result<()> {
+    fn paint(&mut self, cx: &Cx, glass: &Glass, w: &What, at: Rect, swap: bool, pal: Palette) -> Result<()> {
         let k = cx.scale;
         let p = px(at, k);
         if (p.w, p.h) != (self.size.w, self.size.h) {
@@ -597,13 +598,23 @@ impl Page {
         }
         let mut out = Out::default();
         self.chrome.paint(at.w, at.h, k, |p| {
-            let mut ui = Ui::new(p, cx.st, cx.ctx);
+            let mut ui = Ui::with_pal(p, cx.st, cx.ctx, pal);
             views::draw(&mut ui, w);
             out = ui.done();
         })?;
         self.out = out;
-        self.parts(cx, soft)?;
-        self.sprites(cx)?;
+        let ink_changed = self.pal.dark != pal.dark;
+        self.pal = pal;
+        if ink_changed {
+            if let Some(f) = self.hover.take() {
+                self.drop_part(&f.visual);
+            }
+            if let Some(f) = self.focus.take() {
+                self.drop_part(&f.visual);
+            }
+        }
+        self.parts(cx, soft, &pal)?;
+        self.sprites(cx, &pal, ink_changed)?;
         let (body, day) = (self.body.take(), self.day.take());
         self.body = self.lay(cx, w, body, self.out.body, None, swap)?;
         self.day = self.lay(cx, w, day, self.out.day, Some(cx.st.day), false)?;
@@ -627,8 +638,8 @@ impl Page {
         Ok(())
     }
 
-    fn parts(&mut self, cx: &Cx, soft: bool) -> Result<()> {
-        let (k, pal, kids) = (cx.scale, &cx.st.pal, self.root.Children()?);
+    fn parts(&mut self, cx: &Cx, soft: bool, pal: &Palette) -> Result<()> {
+        let (k, kids) = (cx.scale, self.root.Children()?);
         let area = (self.size.w, self.size.h);
         match self.out.ring {
             Some((r, q)) => {
@@ -678,21 +689,22 @@ impl Page {
         match self.out.marquee.clone() {
             Some((r, t, s)) => {
                 let r = px(r, k);
-                if self.marquee.as_ref().is_none_or(|m| m.0 != r || m.1 != t) {
+                if self.marquee.as_ref().is_none_or(|m| m.0 != r || m.1 != t || m.2 != s.color) {
                     if let Some(m) = self.marquee.take() {
-                        self.part_out(cx, m.2.visual.cast()?, soft)?;
+                        self.part_out(cx, m.3.visual.cast()?, soft)?;
                     }
+                    let color = s.color;
                     let m = Marquee::new(cx.gfx, r, k, &t, s, cx.st.rtl && reads_rtl(&t))?;
                     if soft {
                         fade(&m.visual, Some(0.0), 1.0, cx.motion.content_in(), Duration::ZERO)?;
                     }
                     kids.InsertAtTop(&m.visual)?;
-                    self.marquee = Some((r, t, m));
+                    self.marquee = Some((r, t, color, m));
                 }
             }
             None => {
                 if let Some(m) = self.marquee.take() {
-                    self.part_out(cx, m.2.visual.cast()?, soft)?;
+                    self.part_out(cx, m.3.visual.cast()?, soft)?;
                 }
             }
         }
@@ -743,7 +755,7 @@ impl Page {
     }
 
     /// Match the sprites on screen with the ones the view declared: move, change, add, remove.
-    fn sprites(&mut self, cx: &Cx) -> Result<()> {
+    fn sprites(&mut self, cx: &Cx, pal: &Palette, ink_changed: bool) -> Result<()> {
         let k = cx.scale;
         let kids = self.above.Children()?;
         let edge = cx.st.cfg.bar.edge;
@@ -779,12 +791,12 @@ impl Page {
                         live.pic = Some((holder, l));
                     }
                     let (holder, l) = live.pic.as_ref().unwrap();
-                    if fresh || changed || l.stale() {
+                    if fresh || changed || ink_changed || l.stale() {
                         // Twice the pixels where the picture may grow.
                         let more = if s.magnify { 2.0 } else { 1.0 };
                         l.paint(s.r.w, s.r.h, k * more, |p| {
                             let a = p.area();
-                            draw_sprite(p, &cx.st.pal, &s.draw, a)
+                            draw_sprite(p, pal, &s.draw, a)
                         })?;
                         l.stretch()?;
                         l.visual.SetSize(Vector2 { X: r.w, Y: r.h })?;
@@ -908,7 +920,7 @@ impl Page {
         }
         let time = cx.motion.bloom();
         let Some(((x, y), (r, q))) = at.zip(self.spot(p).and_then(|s| Some((s.r, s.glow?)))).filter(|_| !time.is_zero()) else { return Ok(()) };
-        let c = cx.st.pal.glow;
+        let c = self.pal.glow;
         let light = c.alpha((c.a * 3.2).min(0.5));
         // Above what is painted, below what moves.
         let (host, above, x, y): (_, Visual, _, _) = match self.part(p) {
@@ -1009,7 +1021,7 @@ impl Page {
         match glow {
             Some((Place::Chrome(_), r, q)) => {
                 if self.hover.is_none() {
-                    let f = hover(cx, (self.size.w, self.size.h))?;
+                    let f = hover(cx, (self.size.w, self.size.h), &self.pal)?;
                     self.root.Children()?.InsertAbove(&f.visual, &self.chrome.visual)?;
                     self.hover = Some(f);
                 }
@@ -1050,7 +1062,7 @@ impl Page {
         }
         let Some((p, r, q)) = p.and_then(|p| self.spot(p).map(|s| (p, s.r, s.glow.unwrap_or(10.0)))) else { return Ok(()) };
         let k = cx.scale;
-        let make = |w: f32, h: f32| Frame::new(cx.gfx, (w, h), (2.0 * k).round(), cx.st.pal.text);
+        let make = |w: f32, h: f32| Frame::new(cx.gfx, (w, h), (2.0 * k).round(), self.pal.text);
         match p {
             Place::Chrome(_) => {
                 if self.focus.is_none() {
@@ -1179,6 +1191,54 @@ pub struct Surface {
     old: Vec<(Page, Instant)>,
     /// Where it is or is heading, in units of the interface.
     pub rect: Rect,
+    /// When adaptive ink is active on a live island, tracks whether the backdrop reads bright.
+    pub bright_ink: Option<bool>,
+}
+
+/// Blend a sampled desktop RGB behind a tint color into the effective glass color.
+pub(crate) fn blend_rgb(bg: [u8; 3], tint: Color) -> Color {
+    let b = Color { r: bg[0] as f32 / 255.0, g: bg[1] as f32 / 255.0, b: bg[2] as f32 / 255.0, a: 1.0 };
+    b.mix(tint.alpha(1.0), tint.a.clamp(0.0, 1.0))
+}
+
+/// Smooth shadow multiplier using WCAG linear luminance (`1.0` dark → `0.35` bright white).
+pub(crate) fn adaptive_shadow_factor(bg: [u8; 3], adaptive: bool) -> f32 {
+    if !adaptive {
+        return 1.0;
+    }
+    let luma = Color { r: bg[0] as f32 / 255.0, g: bg[1] as f32 / 255.0, b: bg[2] as f32 / 255.0, a: 1.0 }.luminance();
+    let t = ((luma - 0.12) / (0.82 - 0.12)).clamp(0.0, 1.0);
+    1.0 - 0.65 * t
+}
+
+/// True WCAG contrast decision on the tint-blended RGB behind a surface, with tight 1.15× hysteresis
+/// so saturated hues (orange, peach, yellow, cyan) switch consistently across every island.
+pub(crate) fn bright_backdrop(bg: [u8; 3], tint: Color, was_bright: bool) -> bool {
+    let blended = blend_rgb(bg, tint);
+    let c_dark = blended.contrast(smooth_core::color::rgb(0x16161a));
+    let c_light = blended.contrast(smooth_core::color::rgb(0xf6f6f8));
+    if was_bright { c_dark * 1.15 >= c_light } else { c_dark > c_light * 1.15 }
+}
+
+/// Whether `what` shows live or clear desktop content behind its text/icons (and should adapt ink).
+pub(crate) fn adaptive_surface(st: &State, what: &What, global_live: bool) -> bool {
+    match what {
+        What::Island(i) => match st.cfg.bar.bg_of(*i) {
+            smooth_core::config::IslandBg::Global => global_live,
+            smooth_core::config::IslandBg::Live => !st.dwm_saver,
+            smooth_core::config::IslandBg::Clear => true,
+            _ => false,
+        },
+        What::Settings(_) | What::Welcome(_) => false,
+        _ => global_live && !st.dwm_saver,
+    }
+}
+
+fn ink_palette(st: &State, what: &What, bright_ink: Option<bool>) -> Palette {
+    match (st.cfg.look.adaptive_ink && !matches!(what, What::Settings(_) | What::Welcome(_)), bright_ink) {
+        (true, Some(bright)) => st.adapted_palette(bright),
+        _ => st.pal,
+    }
 }
 
 fn preview_frost(dark: bool, popup_tint: f32) -> ((Color, Color), [(f32, Color); 3]) {
@@ -1239,9 +1299,10 @@ impl Surface {
         }
         style_surface(&glass, style, cx.st, what, wall)?;
         glass.set_anchor(anchor.0, anchor.1)?;
-        let mut s = Surface { what: what.clone(), key: views::key(cx.st, what, cx.ctx.monitor), swapped: false, page: Page::new(cx, &glass)?, glass, old: vec![], rect: r };
+        let mut s = Surface { what: what.clone(), key: views::key(cx.st, what, cx.ctx.monitor), swapped: false, page: Page::new(cx, &glass)?, glass, old: vec![], rect: r, bright_ink: None };
         s.glass.move_to(s.shape(cx, r), None)?;
-        s.page.paint(cx, &s.glass, what, r, false)?;
+        let pal = ink_palette(cx.st, what, s.bright_ink);
+        s.page.paint(cx, &s.glass, what, r, false, pal)?;
         Ok(s)
     }
     fn shape(&self, cx: &Cx, r: Rect) -> Shape {
@@ -1290,11 +1351,12 @@ impl Surface {
         }
         self.what = what.clone();
         let sized = (px(r, cx.scale).w, px(r, cx.scale).h) != (self.page.size.w, self.page.size.h);
+        let pal = ink_palette(cx.st, what, self.bright_ink);
         if change == views::Change::Content {
             // The chrome is painted again where it stands; only the list cross-fades.
             self.key = key;
             self.swapped = true;
-            self.page.paint(cx, &self.glass, what, r, true)?;
+            self.page.paint(cx, &self.glass, what, r, true, pal)?;
         } else if change == views::Change::Page {
             self.key = key;
             let ring = self.page.ring.as_ref().and_then(|f| f.at());
@@ -1302,7 +1364,7 @@ impl Surface {
             let mut fill = || -> Result<()> {
                 // The selection frame crosses over from the old page.
                 if let Some(at) = ring {
-                    let f = Frame::new(cx.gfx, (px(r, cx.scale).w, px(r, cx.scale).h), (2.0 * cx.scale).round(), cx.st.pal.accent)?;
+                    let f = Frame::new(cx.gfx, (px(r, cx.scale).w, px(r, cx.scale).h), (2.0 * cx.scale).round(), pal.accent)?;
                     f.go(at, 12.0 * cx.scale, None, Duration::ZERO)?;
                     next.root.Children()?.InsertAtTop(&f.visual)?;
                     next.size = px(r, cx.scale);
@@ -1310,7 +1372,7 @@ impl Surface {
                     self.glass.pin(&next.above, next.size.w, next.size.h)?;
                     next.ring = Some(f);
                 }
-                next.paint(cx, &self.glass, what, r, false)
+                next.paint(cx, &self.glass, what, r, false, pal)
             };
             // Half a page must not stay behind.
             fill().inspect_err(|_| next.remove(&self.glass))?;
@@ -1322,7 +1384,7 @@ impl Surface {
             self.old.push((was, Instant::now() + out));
             entered.and(left)?;
         } else if sized || other || dirty & views::topics(what) != 0 {
-            self.page.paint(cx, &self.glass, what, r, false)?;
+            self.page.paint(cx, &self.glass, what, r, false, pal)?;
         }
         self.rect = r;
         self.glass.move_to(self.shape(cx, r), spring)
@@ -1331,14 +1393,23 @@ impl Surface {
     pub fn restyle_glass(&self, cx: &Cx, style: &GlassStyle, wall: Option<&CompositionBrush>) -> Result<()> {
         style_surface(&self.glass, style, cx.st, &self.what, wall)
     }
+    /// Repaint an island immediately after adaptive ink flips between light and dark.
+    pub fn repaint_ink(&mut self, cx: &Cx) -> Result<()> {
+        let pal = ink_palette(cx.st, &self.what, self.bright_ink);
+        self.page.paint(cx, &self.glass, &self.what, self.rect, false, pal)
+    }
     /// Colours or sizes changed: start over, without a transition.
     pub fn redo(&mut self, cx: &Cx, style: &GlassStyle, wall: Option<&CompositionBrush>) -> Result<()> {
         style_surface(&self.glass, style, cx.st, &self.what, wall)?;
+        if !cx.st.cfg.look.adaptive_ink {
+            self.bright_ink = None;
+        }
         for (p, _) in self.old.drain(..) {
             p.remove(&self.glass);
         }
         let mut next = Page::new(cx, &self.glass)?;
-        next.paint(cx, &self.glass, &self.what, self.rect, false).inspect_err(|_| next.remove(&self.glass))?;
+        let pal = ink_palette(cx.st, &self.what, self.bright_ink);
+        next.paint(cx, &self.glass, &self.what, self.rect, false, pal).inspect_err(|_| next.remove(&self.glass))?;
         if let (Some(b), Some(old)) = (&mut next.body, &self.page.body) {
             b.resume(cx, &self.what, old.scroll).inspect_err(|_| next.remove(&self.glass))?;
         }
@@ -1420,5 +1491,21 @@ mod tests {
         assert_eq!(rim.iter().map(|(_, c)| c.hex()).collect::<Vec<_>>(), vec!["#808080", "#404040", "#808080"]);
         let ((lt, _), _) = preview_frost(false, 0.15);
         assert_eq!(lt.hex(), "#f3f3f3");
+    }
+
+    #[test]
+    fn adaptive_shadow_and_ink_use_expected_thresholds() {
+        assert_eq!(adaptive_shadow_factor([250, 250, 250], false), 1.0);
+        assert_eq!(adaptive_shadow_factor([14, 17, 22], true), 1.0);
+        assert!((adaptive_shadow_factor([250, 250, 250], true) - 0.35).abs() < 1e-4);
+        let dark_tint = smooth_core::color::rgb(0x111317).alpha(0.15);
+        // Orange & peach pick crisp dark ink consistently (both directions!).
+        assert!(bright_backdrop([223, 122, 78], dark_tint, false));
+        assert!(bright_backdrop([237, 162, 102], dark_tint, false));
+        // Dark GitHub & YouTube always pick light ink.
+        assert!(!bright_backdrop([14, 17, 22], dark_tint, true));
+        // White with low tint picks dark ink; white with heavy dark tint stays light ink.
+        assert!(bright_backdrop([243, 242, 238], dark_tint, false));
+        assert!(!bright_backdrop([243, 242, 238], smooth_core::color::rgb(0x111317).alpha(0.70), true));
     }
 }

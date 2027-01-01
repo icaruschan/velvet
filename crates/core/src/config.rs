@@ -465,6 +465,16 @@ pub struct Look {
     pub saturation: f32,
     /// How dark the shadows are, in per cent. At 0 there are none.
     pub shadows: f32,
+    /// Shadow blur reach multiplier in per cent (`20` – `200`; `100` is soft floating glass).
+    pub shadow_spread: f32,
+    /// Shadow offset multiplier in per cent (`0` – `200`; `100` drops cleanly below the pill).
+    pub shadow_drop: f32,
+    /// Tight edge contact ring strength in per cent (`0` – `100`; `15` is subtle, `0` pure ambient).
+    pub shadow_ring: f32,
+    /// Automatically soften drop shadows over bright/white backgrounds.
+    pub shadow_adaptive: bool,
+    /// Automatically flip live island text and icons to match bright or dark backgrounds behind the glass.
+    pub adaptive_ink: bool,
     /// How round the corners of islands and panels are, in per cent. At 0 they are square.
     pub corners: f32,
     pub border: Border,
@@ -1209,6 +1219,9 @@ impl Look {
     pub const SAT_MAX: f32 = 250.0;
     pub const RIM_MAX: f32 = 200.0;
     pub const BOUNCE_MAX: f32 = 150.0;
+    pub const SHADOW_SPREAD_MIN: f32 = 20.0;
+    pub const SHADOW_SPREAD_MAX: f32 = 200.0;
+    pub const SHADOW_DROP_MAX: f32 = 200.0;
 }
 impl Default for Look {
     fn default() -> Self {
@@ -1219,6 +1232,11 @@ impl Default for Look {
             blur: 9.0,
             saturation: 150.0,
             shadows: 100.0,
+            shadow_spread: 100.0,
+            shadow_drop: 100.0,
+            shadow_ring: 15.0,
+            shadow_adaptive: true,
+            adaptive_ink: true,
             corners: 100.0,
             border: Border::Normal,
             rim_strength: 100.0,
@@ -1544,6 +1562,9 @@ impl Config {
         self.look.rim_strength = if self.look.rim_strength.is_finite() { self.look.rim_strength.clamp(0.0, Look::RIM_MAX).round() } else { 100.0 };
         self.look.popup_tint = if self.look.popup_tint.is_finite() { self.look.popup_tint.clamp(Look::TINT_MIN, Look::TINT_MAX) } else { 0.15 };
         self.look.bounce = if self.look.bounce.is_finite() { self.look.bounce.clamp(0.0, Look::BOUNCE_MAX).round() } else { 100.0 };
+        self.look.shadow_spread = if self.look.shadow_spread.is_finite() { self.look.shadow_spread.clamp(Look::SHADOW_SPREAD_MIN, Look::SHADOW_SPREAD_MAX).round() } else { 100.0 };
+        self.look.shadow_drop = if self.look.shadow_drop.is_finite() { self.look.shadow_drop.clamp(0.0, Look::SHADOW_DROP_MAX).round() } else { 100.0 };
+        self.look.shadow_ring = if self.look.shadow_ring.is_finite() { self.look.shadow_ring.clamp(0.0, 100.0).round() } else { 15.0 };
         for part in [&mut self.look.shadows, &mut self.look.corners] {
             *part = if part.is_finite() { part.clamp(0.0, 100.0).round() } else { 100.0 };
         }
@@ -2057,8 +2078,8 @@ mod tests {
     }
     #[test]
     fn values_are_clamped() {
-        let c = Config::parse("[look]\ntint = 9.0\nblur = 99.0\nsaturation = 999.0\nrim_strength = 999.0\npopup_tint = -1.0\nbounce = 999.0\naccent = \"red\"\n[alerts]\nseconds = 0\n");
-        assert_eq!((c.look.tint, c.look.blur, c.look.saturation, c.look.rim_strength, c.look.popup_tint, c.look.bounce, c.look.accent.as_str(), c.alerts.seconds), (0.95, 32.0, 250.0, 200.0, 0.0, 150.0, "", 2));
+        let c = Config::parse("[look]\ntint = 9.0\nblur = 99.0\nsaturation = 999.0\nrim_strength = 999.0\npopup_tint = -1.0\nbounce = 999.0\nshadow_spread = 5.0\nshadow_drop = 999.0\nshadow_ring = -5.0\naccent = \"red\"\n[alerts]\nseconds = 0\n");
+        assert_eq!((c.look.tint, c.look.blur, c.look.saturation, c.look.rim_strength, c.look.popup_tint, c.look.bounce, c.look.shadow_spread, c.look.shadow_drop, c.look.shadow_ring, c.look.accent.as_str(), c.alerts.seconds), (0.95, 32.0, 250.0, 200.0, 0.0, 150.0, 20.0, 200.0, 0.0, "", 2));
         for (key, part) in [("shadows", (|l| l.shadows) as fn(&Look) -> f32), ("corners", |l| l.corners)] {
             let of = |v: &str| part(&Config::parse(&format!("[look]\n{key} = {v}")).look);
             assert_eq!(["0", "35.4", "-3", "1000.0", "nan", "\"dark\""].map(of), [0.0, 35.0, 0.0, 100.0, 100.0, 100.0]);

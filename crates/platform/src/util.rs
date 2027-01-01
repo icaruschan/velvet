@@ -141,6 +141,88 @@ pub fn live_glass() -> bool {
 pub fn energy_saver() -> bool {
     reg_u32(HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Power", "EnergySaverState") == Some(1)
 }
+/// Sample median RGB per point group across one monitor using a single `BitBlt` into a tiny
+/// top-down DIB spanning all groups. Intended for a background thread.
+pub fn sample_rgb_groups(groups: &[Vec<(i32, i32)>]) -> Vec<Option<[u8; 3]>> {
+    let mut out = vec![None; groups.len()];
+    let (mut min_x, mut max_x) = (i32::MAX, i32::MIN);
+    let (mut min_y, mut max_y) = (i32::MAX, i32::MIN);
+    let mut any = false;
+    for pts in groups {
+        for &(x, y) in pts {
+            min_x = min_x.min(x);
+            max_x = max_x.max(x);
+            min_y = min_y.min(y);
+            max_y = max_y.max(y);
+            any = true;
+        }
+    }
+    if !any || min_x > max_x || min_y > max_y {
+        return out;
+    }
+    let (w, h) = (max_x - min_x + 1, max_y - min_y + 1);
+    if w <= 0 || h <= 0 || (w as u64) * (h as u64) > 524_288 {
+        return out;
+    }
+    unsafe {
+        let screen = GetDC(None);
+        if screen.is_invalid() {
+            return out;
+        }
+        let mem = CreateCompatibleDC(Some(screen));
+        if mem.is_invalid() {
+            let _ = ReleaseDC(None, screen);
+            return out;
+        }
+        let bi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits = std::ptr::null_mut();
+        let Ok(bmp) = CreateDIBSection(Some(mem), &bi, DIB_RGB_COLORS, &mut bits, None, 0) else {
+            let _ = DeleteDC(mem);
+            let _ = ReleaseDC(None, screen);
+            return out;
+        };
+        if !bits.is_null() {
+            let old = SelectObject(mem, bmp.into());
+            if BitBlt(mem, 0, 0, w, h, Some(screen), min_x, min_y, SRCCOPY).is_ok() {
+                let px = std::slice::from_raw_parts(bits as *const u8, (w as usize) * (h as usize) * 4);
+                for (gi, pts) in groups.iter().enumerate() {
+                    let (mut rs, mut gs, mut bs) = (Vec::with_capacity(pts.len()), Vec::with_capacity(pts.len()), Vec::with_capacity(pts.len()));
+                    for &(x, y) in pts {
+                        let i = ((y - min_y) as usize * w as usize + (x - min_x) as usize) * 4;
+                        if let Some([b, g, r, _]) = px.get(i..i + 4).and_then(|s| <[u8; 4]>::try_from(s).ok()) {
+                            rs.push(r);
+                            gs.push(g);
+                            bs.push(b);
+                        }
+                    }
+                    if !rs.is_empty() {
+                        rs.sort_unstable();
+                        gs.sort_unstable();
+                        bs.sort_unstable();
+                        let mid = rs.len() / 2;
+                        out[gi] = Some([rs[mid], gs[mid], bs[mid]]);
+                    }
+                }
+            }
+            let _ = SelectObject(mem, old);
+        }
+        let _ = DeleteObject(bmp.into());
+        let _ = DeleteDC(mem);
+        let _ = ReleaseDC(None, screen);
+    }
+    out
+}
 /// Set when that call has failed.
 static BLIND: AtomicBool = AtomicBool::new(false);
 /// Let a new window of Windows 10 show what is behind it. Has to come before anything is drawn there. Says whether it worked.

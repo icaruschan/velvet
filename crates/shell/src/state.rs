@@ -199,6 +199,9 @@ pub enum Slide {
     RimStrength,
     PopupTint,
     Shadows,
+    ShadowSpread,
+    ShadowDrop,
+    ShadowRing,
     Corners,
     Bounce,
     IconSize,
@@ -1043,6 +1046,43 @@ impl State {
             Border::Off => Color::WHITE.alpha(0.0),
         };
         self.pal.rim = (line, line.alpha(line.a * 0.6));
+    }
+    /// Swap text, icon, and surface-chrome ink for a surface whose live/clear backdrop contrasts with the theme,
+    /// boosting muted text opacity on very low-tint glass so secondary labels stay crisp.
+    pub fn adapted_palette(&self, bright_bg: bool) -> Palette {
+        if self.pal.edge.is_some() {
+            return self.pal;
+        }
+        let low_tint = self.cfg.look.tint < 0.35;
+        if self.pal.dark != bright_bg {
+            if !low_tint {
+                return self.pal;
+            }
+            return Palette {
+                dim: self.pal.dim.alpha(self.pal.dim.a.max(0.80)),
+                faint: self.pal.faint.alpha(self.pal.faint.a.max(0.66)),
+                ..self.pal
+            };
+        }
+        let src = Palette::new(!bright_bg, self.pal.accent, self.cfg.look.tint);
+        Palette {
+            dark: src.dark,
+            text: src.text,
+            dim: src.dim.alpha(if low_tint { src.dim.a.max(0.82) } else { src.dim.a }),
+            faint: src.faint.alpha(if low_tint { src.faint.a.max(0.70) } else { src.faint.a }),
+            card: src.card,
+            track: src.track,
+            well: src.well,
+            raised: src.raised,
+            glow: src.glow,
+            line: src.line,
+            accent: src.accent,
+            on_accent: src.on_accent,
+            good: src.good,
+            warn: src.warn,
+            bad: src.bad,
+            ..self.pal
+        }
     }
     pub fn today(&self) -> Date {
         Date::of(self.now)

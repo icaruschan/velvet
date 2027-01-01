@@ -336,7 +336,7 @@ impl Overlay {
             bars,
             panels,
             touch,
-            style: GlassStyle::new(gfx, Backdrop::Solid, scale, Self::shadow(st), edge.inward(-1.0))?,
+            style: GlassStyle::with_shadow(gfx, Backdrop::Solid, scale, Self::shadow(st), edge.inward(-1.0))?,
             wall: None,
             wall_brush: None,
             lens: Lens::new(gfx)?,
@@ -394,9 +394,16 @@ impl Overlay {
         };
         pixels(r.offset(origin.x, origin.y), self.scale, (self.m.x, self.m.y))
     }
-    /// How strong the shadows are, and how round.
-    fn shadow(st: &State) -> (f32, f32) {
-        (if st.pal.edge.is_some() { 0.0 } else { st.cfg.look.shadows / 100.0 } * if st.pal.dark { 1.0 } else { 0.55 }, st.cfg.look.corners / 100.0)
+    /// Shape and opacity of drop shadows.
+    fn shadow(st: &State) -> smooth_compose::glass::ShadowShape {
+        let strength = if st.pal.edge.is_some() { 0.0 } else { st.cfg.look.shadows / 100.0 } * if st.pal.dark { 1.0 } else { 0.55 };
+        smooth_compose::glass::ShadowShape {
+            strength,
+            round: st.cfg.look.corners / 100.0,
+            spread: st.cfg.look.shadow_spread,
+            drop: st.cfg.look.shadow_drop,
+            ring: st.cfg.look.shadow_ring,
+        }
     }
     fn glow(st: &State) -> Color {
         st.pal.accent.alpha(0.55)
@@ -458,7 +465,7 @@ impl Overlay {
             (false, true, Some(b)) => Backdrop::Wallpaper(b),
             _ => Backdrop::Live,
         };
-        self.style = GlassStyle::new(&self.gfx, backdrop, self.scale, Self::shadow(st), self.edge.inward(-1.0))?;
+        self.style = GlassStyle::with_shadow(&self.gfx, backdrop, self.scale, Self::shadow(st), self.edge.inward(-1.0))?;
         self.feel(st)?;
         let mut done = Ok(());
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
@@ -480,6 +487,160 @@ impl Overlay {
             self.bars.Children()?.Remove(&l.visual)?;
         }
         done.and(self.touch.tint(Self::glow(st)))
+    }
+
+    /// Reset shadow/ink immediately when disabled, and return one batched monitor ask covering all visible
+    /// islands and bottom popups/menus/tips/cards (without pausing just because Settings is open).
+    pub fn backdrop_asks(&mut self, st: &State, motion: Motion) -> Option<crate::jobs::LumaAsk> {
+        let want_shadow = st.cfg.look.shadow_adaptive && st.cfg.look.shadows > 0.0 && st.pal.edge.is_none();
+        let want_ink = st.cfg.look.adaptive_ink && st.pal.edge.is_none();
+        if !want_shadow {
+            for (_, s) in &self.bar {
+                let _ = s.glass.dim_shadow(1.0, Duration::from_millis(160));
+            }
+            for s in [&self.pop, &self.tip, &self.menu, &self.note].into_iter().flatten() {
+                let _ = s.glass.dim_shadow(1.0, Duration::from_millis(160));
+            }
+        }
+        if !want_ink || st.dwm_saver {
+            let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
+            for (i, s) in &mut self.bar {
+                if !matches!(st.cfg.bar.bg_of(*i), smooth_core::config::IslandBg::Clear) && s.bright_ink.take().is_some() {
+                    let _ = s.repaint_ink(&cx);
+                }
+            }
+            for s in [&mut self.pop, &mut self.tip, &mut self.menu, &mut self.note].into_iter().flatten() {
+                if s.bright_ink.take().is_some() {
+                    let _ = s.repaint_ink(&cx);
+                }
+            }
+        }
+        if (!want_shadow && !want_ink) || self.side != Side::Here {
+            return None;
+        }
+        let off = layout::strip(st) + 10.0;
+        let (mx, my, mw, mh) = (self.m.x, self.m.y, self.m.w, self.m.h);
+        let blockers: Vec<Rect> = [&self.pop, &self.menu]
+            .into_iter()
+            .flatten()
+            .filter(|s| s.glass.visible() && !s.glass.leaving())
+            .map(|s| s.rect)
+            .collect();
+        let mut targets = Vec::new();
+        let edge = self.edge;
+        let size = (self.ctx.w, self.ctx.h);
+        let scale = self.scale;
+        let strip_points = |r: Rect, off_val: f32| -> Vec<(i32, i32)> {
+            let seat = edge.seat(size, r);
+            (0..5)
+                .map(|k| {
+                    let at = seat.at + seat.len * (k as f32 + 0.5) / 5.0;
+                    let p = edge.place(size, Seat { at, len: 0.0, off: off_val, deep: 0.0 });
+                    let px = (mx + (p.x * scale).round() as i32).clamp(mx, mx + mw - 1);
+                    let py = (my + (p.y * scale).round() as i32).clamp(my, my + mh - 1);
+                    (px, py)
+                })
+                .collect()
+        };
+        for (i, s) in &self.bar {
+            if !matches!(s.what, What::Island(_)) || !s.glass.visible() || s.glass.leaving() {
+                continue;
+            }
+            let sample_rect = edge.place(size, Seat { off, deep: 2.0, ..edge.seat(size, s.rect) });
+            if blockers.iter().any(|b| b.x < sample_rect.right() && sample_rect.x < b.right() && b.y < sample_rect.bottom() && sample_rect.y < b.bottom()) {
+                continue;
+            }
+            let global_live = matches!(self.style.backdrop, Backdrop::Live);
+            let need = want_ink && s.bright_ink.is_none() && crate::surface::adaptive_surface(st, &s.what, global_live);
+            targets.push((crate::jobs::LumaKey::Bar(*i), strip_points(s.rect, off), need));
+        }
+        // Sample right beside popups/menus/tips/cards that appear near the bar.
+        let global_live = matches!(self.style.backdrop, Backdrop::Live);
+        for (key, slot) in [
+            (crate::jobs::LumaKey::Pop, &self.pop),
+            (crate::jobs::LumaKey::Tip, &self.tip),
+            (crate::jobs::LumaKey::Menu, &self.menu),
+            (crate::jobs::LumaKey::Note, &self.note),
+        ] {
+            let Some(s) = slot.as_ref().filter(|s| s.glass.visible() && !s.glass.leaving()) else { continue };
+            let seat = edge.seat(size, s.rect);
+            let outside = (seat.off + seat.deep + 10.0).min(edge.turn(size).1 - 2.0);
+            let need = want_ink && s.bright_ink.is_none() && crate::surface::adaptive_surface(st, &s.what, global_live);
+            targets.push((key, strip_points(s.rect, outside), need));
+        }
+        (!targets.is_empty()).then_some((self.m.id, targets))
+    }
+
+    /// Apply off-thread RGB readings using WCAG contrast across every visible island and bottom popup.
+    pub fn apply_backdrop_luma(&mut self, st: &State, motion: Motion, items: &[(isize, crate::jobs::LumaKey, [u8; 3])]) {
+        let want_shadow = st.cfg.look.shadow_adaptive && st.cfg.look.shadows > 0.0 && st.pal.edge.is_none();
+        let want_ink = st.cfg.look.adaptive_ink && st.pal.edge.is_none();
+        if (!want_shadow && !want_ink) || self.side != Side::Here {
+            return;
+        }
+        let global_live = matches!(self.style.backdrop, Backdrop::Live);
+        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
+        let apply = |s: &mut Surface, rgb: [u8; 3]| {
+            if !s.glass.visible() || s.glass.leaving() {
+                return;
+            }
+            if want_shadow {
+                let dim = crate::surface::adaptive_shadow_factor(rgb, true);
+                let _ = s.glass.dim_shadow(dim, Duration::from_millis(220));
+            }
+            let live_like = crate::surface::adaptive_surface(st, &s.what, global_live);
+            if want_ink && live_like {
+                let tint = if st.cfg.look.popup_frost
+                    && (matches!(s.what, What::Windows(_)) || (st.pal.glass_rim && matches!(s.what, What::Menu(_) | What::Tip(_) | What::Switcher)))
+                {
+                    let base = if st.pal.dark { 0x1f1f1f } else { 0xf3f3f3 };
+                    let a = if st.pal.dark { st.cfg.look.popup_tint } else { (st.cfg.look.popup_tint + 0.13).clamp(0.0, 0.95) };
+                    smooth_core::color::rgb(base).alpha(a)
+                } else {
+                    st.pal.tint.0
+                };
+                let was = s.bright_ink.unwrap_or(!st.pal.dark);
+                let bright = crate::surface::bright_backdrop(rgb, tint, was);
+                if s.bright_ink != Some(bright) {
+                    s.bright_ink = Some(bright);
+                    let _ = s.repaint_ink(&cx);
+                }
+            } else if s.bright_ink.take().is_some() {
+                let _ = s.repaint_ink(&cx);
+            }
+        };
+        for &(m, key, rgb) in items {
+            if m != self.m.id {
+                continue;
+            }
+            match key {
+                crate::jobs::LumaKey::Bar(i) => {
+                    if let Some((_, s)) = self.bar.iter_mut().find(|(island, _)| *island == i) {
+                        apply(s, rgb);
+                    }
+                }
+                crate::jobs::LumaKey::Pop => {
+                    if let Some(s) = &mut self.pop {
+                        apply(s, rgb);
+                    }
+                }
+                crate::jobs::LumaKey::Tip => {
+                    if let Some(s) = &mut self.tip {
+                        apply(s, rgb);
+                    }
+                }
+                crate::jobs::LumaKey::Menu => {
+                    if let Some(s) = &mut self.menu {
+                        apply(s, rgb);
+                    }
+                }
+                crate::jobs::LumaKey::Note => {
+                    if let Some(s) = &mut self.note {
+                        apply(s, rgb);
+                    }
+                }
+            }
+        }
     }
 
     /// Keep maximised windows off the bar.

@@ -139,7 +139,20 @@ pub enum Msg {
     Loaded(Option<Box<Config>>),
     /// Colour under the pointer while picking; `true` when it was clicked.
     Picked(Option<(Color, i32, i32, bool)>),
+    /// Median desktop RGB sampled off-thread per monitor surface, plus live Energy Saver state.
+    BackdropLuma(bool, Vec<(isize, LumaKey, [u8; 3])>),
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LumaKey {
+    Bar(smooth_core::config::Island),
+    Pop,
+    Tip,
+    Menu,
+    Note,
+}
+
+pub type LumaAsk = (isize, Vec<(LumaKey, Vec<(i32, i32)>, bool)>);
 
 /// A way back to the interface's thread, which it wakes up.
 #[derive(Clone)]
@@ -198,6 +211,42 @@ pub struct Copied {
     pub picture: Option<Picture>,
     /// A small version of a screenshot, to show at once.
     pub small: Option<Pixels>,
+}
+
+/// Samples desktop RGB per monitor in one `BitBlt` strip off the UI thread, only waking the UI
+/// when Energy Saver changes or a surface's median RGB shifts noticeably.
+pub fn backdrop_luma(link: &Link) -> Sender<Vec<LumaAsk>> {
+    let (tx, rx) = channel::<Vec<LumaAsk>>();
+    let link = link.clone();
+    thread("luma", move || {
+        let mut last: std::collections::HashMap<(isize, LumaKey), [u8; 3]> = std::collections::HashMap::new();
+        let mut last_blocked: Option<bool> = None;
+        while let Ok(first) = rx.recv() {
+            let batch = rx.try_iter().last().unwrap_or(first);
+            let blocked = os::util::energy_saver() || os::power::battery().is_some_and(|b| b.saver);
+            let mut changed = Vec::new();
+            for (monitor, targets) in batch {
+                let groups: Vec<Vec<(i32, i32)>> = targets.iter().map(|(_, pts, _)| pts.clone()).collect();
+                let sampled = os::util::sample_rgb_groups(&groups);
+                for ((key, _, need_reply), rgb) in targets.into_iter().zip(sampled) {
+                    let Some(rgb) = rgb else { continue };
+                    let k = (monitor, key);
+                    let moved = last.get(&k).is_none_or(|p| {
+                        p[0].abs_diff(rgb[0]).max(p[1].abs_diff(rgb[1])).max(p[2].abs_diff(rgb[2])) > 8
+                    });
+                    if moved || need_reply {
+                        last.insert(k, rgb);
+                        changed.push((monitor, key, rgb));
+                    }
+                }
+            }
+            if last_blocked != Some(blocked) || !changed.is_empty() {
+                last_blocked = Some(blocked);
+                link.send(Msg::BackdropLuma(blocked, changed));
+            }
+        }
+    });
+    tx
 }
 
 /// Reads what was copied, when told that something was. Programs may take their time to hand it over,

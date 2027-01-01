@@ -37,6 +37,19 @@ pub enum Backdrop {
     Solid,
 }
 
+/// Shape and falloff of the drop shadow baked into `GlassStyle`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShadowShape {
+    pub strength: f32,
+    pub round: f32,
+    /// Reach multiplier in per cent (`100` = soft 24 dp floating-glass spread).
+    pub spread: f32,
+    /// Offset multiplier in per cent (`100` = subtle downward drop).
+    pub drop: f32,
+    /// Tight edge contact ring in per cent (`0` = smooth ambient only, `15` = subtle lip, `100` = crisp outline).
+    pub ring: f32,
+}
+
 pub struct GlassStyle {
     pub backdrop: Backdrop,
     /// None at all, if nobody wants one.
@@ -49,11 +62,15 @@ pub struct GlassStyle {
 impl GlassStyle {
     /// `round`: 1 for a shadow of round corners, 0 for one of square ones. `way`: where it falls, `(0, 1)` is down.
     pub fn new(gfx: &Rc<Gfx>, backdrop: Backdrop, scale: f32, (strength, round): (f32, f32), way: (f32, f32)) -> Result<GlassStyle> {
-        let (reach, corner) = ((34.0 * scale).round(), (22.0 * scale * round).round());
+        Self::with_shadow(gfx, backdrop, scale, ShadowShape { strength, round, spread: 100.0, drop: 100.0, ring: 15.0 }, way)
+    }
+    pub fn with_shadow(gfx: &Rc<Gfx>, backdrop: Backdrop, scale: f32, shape: ShadowShape, way: (f32, f32)) -> Result<GlassStyle> {
+        let reach = (24.0 * scale * (shape.spread / 100.0).clamp(0.2, 2.0)).round().max(4.0);
+        let corner = (22.0 * scale * shape.round).round();
         let make = || -> Result<CompositionNineGridBrush> {
             let inset = reach + corner;
             let n = (inset * 2.0) as u32 + 2;
-            let px = shadow_pixels(n, reach, corner, strength);
+            let px = shadow_pixels(n, reach, corner, shape.strength, shape.ring);
             let layer = gfx.layer()?;
             layer.paint(n as f32, n as f32, 1.0, |p| p.raw(n, n, &px))?;
             layer.stretch()?;
@@ -62,24 +79,25 @@ impl GlassStyle {
             nine.SetSource(layer.brush())?;
             Ok(nine)
         };
-        let shadow = if strength > 0.0 { Some(make()?) } else { None };
-        let drop = (reach * 0.18).round();
+        let shadow = if shape.strength > 0.0 { Some(make()?) } else { None };
+        let drop = (reach * 0.28 * (shape.drop / 100.0).clamp(0.0, 2.0)).round();
         Ok(GlassStyle { backdrop, shadow, shadow_reach: reach, shadow_drop: (way.0 * drop, way.1 * drop) })
     }
 }
 
-fn shadow_pixels(n: u32, reach: f32, corner: f32, strength: f32) -> Vec<u8> {
+fn shadow_pixels(n: u32, reach: f32, corner: f32, strength: f32, ring: f32) -> Vec<u8> {
     let half = n as f32 / 2.0;
     let edge = half - reach;
+    let ring = (ring / 100.0).clamp(0.0, 1.0);
     let mut out = Vec::with_capacity((n * n * 4) as usize);
     for y in 0..n {
         for x in 0..n {
             let (px, py) = ((x as f32 + 0.5 - half).abs(), (y as f32 + 0.5 - half).abs());
             let (qx, qy) = (px - edge + corner, py - edge + corner);
             let d = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - corner;
-            // A wide soft fall-off plus a tight contact shadow.
-            let soft = (1.0 - (d / reach + 0.12).clamp(0.0, 1.0)).powi(3) * 0.62;
-            let tight = (1.0 - (d / (reach * 0.22)).clamp(0.0, 1.0)).powi(2) * 0.30;
+            // Airy floating-glass falloff plus an adjustable tight contact lip.
+            let soft = (1.0 - (d / reach + 0.06).clamp(0.0, 1.0)).powi(3) * 0.34;
+            let tight = (1.0 - (d / (reach * 0.16)).clamp(0.0, 1.0)).powi(2) * 0.16 * ring;
             let a = ((soft + tight) * strength).clamp(0.0, 1.0);
             out.extend_from_slice(&[0, 0, 0, (a * 255.0).round() as u8]);
         }
@@ -158,6 +176,7 @@ pub struct Glass {
     pressed: Cell<bool>,
     bare: Cell<bool>,
     flat: Cell<bool>,
+    shadow_dim: Cell<f32>,
     lifted: Cell<(f32, f32)>,
     fade_until: Cell<Option<Instant>>,
     /// Blurs what other glass of the same window shows underneath.
@@ -239,6 +258,7 @@ impl Glass {
             pressed: Cell::new(false),
             bare: Cell::new(false),
             flat: Cell::new(false),
+            shadow_dim: Cell::new(1.0),
             lifted: Cell::new((0.0, 0.0)),
             fade_until: Cell::new(None),
             frost: RefCell::new(None),
@@ -343,7 +363,7 @@ impl Glass {
         if let Some(f) = &*self.frost.borrow() {
             if effective_live {
                 let src = CompositionEffectSourceParameter::Create(h!("below"))?;
-                let brush = c.CreateEffectFactory(&Effect::blur(src.cast::<IGraphicsEffectSource>()?, s.shadow_reach * 0.6))?.CreateBrush()?;
+                let brush = c.CreateEffectFactory(&Effect::blur(src.cast::<IGraphicsEffectSource>()?, s.shadow_reach.max(20.0) * 0.6))?.CreateBrush()?;
                 brush.SetSourceParameter(h!("below"), &c.CreateBackdropBrush()?)?;
                 f.SetBrush(&brush)?;
             }
@@ -390,6 +410,7 @@ impl Glass {
         let Some(shadow) = &s.shadow else { return self.shadow.SetBrush(None::<&CompositionBrush>) };
         self.shadow.SetIsVisible(!self.flat.get())?;
         self.shadow.SetBrush(shadow)?;
+        self.shadow.SetOpacity(if self.bare.get() { 0.0 } else { self.shadow_dim.get() })?;
         let (r, (dx, dy)) = (s.shadow_reach, s.shadow_drop);
         self.shadow.StartAnimation(h!("Offset"), &expr(&HSTRING::from(format!("Vector3(g.px - g.w * g.ax - {}, g.py - g.h * g.ay - {}, 0)", r - dx, r - dy)))?)?;
         self.shadow.StartAnimation(h!("Size"), &expr(&HSTRING::from(format!("Vector2(g.w + {}, g.h + {})", r * 2.0, r * 2.0)))?)
@@ -520,13 +541,28 @@ impl Glass {
     pub fn freshen(&self) -> Result<()> {
         fade(&self.veil, Some(1.0), 0.0, Duration::from_millis(1500), Duration::ZERO)
     }
+    /// Smoothly scale drop-shadow opacity without re-baking its bitmap.
+    pub fn dim_shadow(&self, factor: f32, time: Duration) -> Result<()> {
+        let factor = factor.clamp(0.0, 1.0);
+        if (self.shadow_dim.replace(factor) - factor).abs() < 0.01 {
+            return Ok(());
+        }
+        if !self.bare.get() && !self.flat.get() {
+            fade(&self.shadow, None, factor, time, Duration::ZERO)?;
+        }
+        Ok(())
+    }
     /// Only what is in it can be seen, because it lies on glass that is there for several.
     pub fn bare(&self, on: bool, time: Duration) -> Result<()> {
         if self.bare.replace(on) == on {
             return Ok(());
         }
         let parts: [Visual; 4] = [self.shadow.cast()?, self.backdrop.cast()?, self.tint.cast()?, self.rim.cast()?];
-        parts.iter().try_for_each(|v| fade(v, None, if on { 0.0 } else { 1.0 }, time, Duration::ZERO))
+        for (idx, v) in parts.iter().enumerate() {
+            let to = if on { 0.0 } else if idx == 0 { self.shadow_dim.get() } else { 1.0 };
+            fade(v, None, to, time, Duration::ZERO)?;
+        }
+        Ok(())
     }
     /// It ends where windows begin, so it throws no shadow on them.
     pub fn flat(&self) -> Result<()> {

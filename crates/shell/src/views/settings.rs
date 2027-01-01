@@ -384,6 +384,11 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "look.blur",
             "look.saturation",
             "look.shadows",
+            "look.shadow_spread",
+            "look.shadow_drop",
+            "look.shadow_ring",
+            "look.shadow_adaptive",
+            "look.adaptive_ink",
             "look.corners",
             "look.border",
             "look.rim_strength",
@@ -607,6 +612,18 @@ fn glass_controls(l: &mut List) {
         l.amount(tr("Blur"), &format!("{} px", cfg.look.blur.round() as i32), (cfg.look.blur / Look::BLUR_MAX).clamp(0.0, 1.0), Slide::Blur);
         l.amount(tr("Saturation"), &percent(cfg.look.saturation.round() as i32), (cfg.look.saturation / Look::SAT_MAX).clamp(0.0, 1.0), Slide::Saturation);
         l.amount(tr("Shadows"), &percent(cfg.look.shadows.round() as i32), cfg.look.shadows / 100.0, Slide::Shadows);
+        if cfg.look.shadows > 0.0 {
+            l.amount(
+                tr("Shadow spread"),
+                &percent(cfg.look.shadow_spread.round() as i32),
+                ((cfg.look.shadow_spread - Look::SHADOW_SPREAD_MIN) / (Look::SHADOW_SPREAD_MAX - Look::SHADOW_SPREAD_MIN)).clamp(0.0, 1.0),
+                Slide::ShadowSpread,
+            );
+            l.amount(tr("Shadow drop"), &percent(cfg.look.shadow_drop.round() as i32), (cfg.look.shadow_drop / Look::SHADOW_DROP_MAX).clamp(0.0, 1.0), Slide::ShadowDrop);
+            l.amount(tr("Edge ring"), &percent(cfg.look.shadow_ring.round() as i32), (cfg.look.shadow_ring / 100.0).clamp(0.0, 1.0), Slide::ShadowRing);
+            l.toggle(tr("Adaptive shadow"), tr("Softens shadows automatically on bright backgrounds"), cfg.look.shadow_adaptive, |c| c.look.shadow_adaptive ^= true);
+        }
+        l.toggle(tr("Adaptive ink"), tr("Switches island text and icons to match bright or dark glass"), cfg.look.adaptive_ink, |c| c.look.adaptive_ink ^= true);
     }
     l.amount(tr("Round corners"), &percent(cfg.look.corners.round() as i32), cfg.look.corners / 100.0, Slide::Corners);
     if own {

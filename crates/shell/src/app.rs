@@ -130,6 +130,7 @@ pub enum Tick {
     Clean,
     Save,
     Restyle,
+    Backdrop,
     /// The sliders for the place and the size of the bar are at rest.
     Settled,
     Display,
@@ -410,6 +411,8 @@ pub struct App {
     memory: Memory,
     /// The pins the order of the apps was made for.
     pins_were: Vec<String>,
+    luma: Sender<Vec<jobs::LumaAsk>>,
+    luma_busy: bool,
     quit: bool,
 }
 
@@ -492,6 +495,7 @@ impl App {
             let link = link.clone();
             store::Writer::new(move |p| link.send(Msg::NotSaved(p.to_path_buf())))
         };
+        let luma = jobs::backdrop_luma(&link);
         let mut a = App {
             gfx,
             st,
@@ -586,6 +590,8 @@ impl App {
             devices: Devices { watched: false, fresh: false, next: Instant::now() },
             memory: store::load(&crate::update::memory_file()),
             pins_were: vec![],
+            luma,
+            luma_busy: false,
             quit: false,
         };
         a.tidy();
@@ -618,7 +624,7 @@ impl App {
         a.wallpaper();
         a.power();
         let now = Instant::now();
-        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agents, Tick::Look] {
+        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agents, Tick::Look, Tick::Backdrop] {
             a.at(t, now);
         }
         a.look_at_keyboard();
@@ -1007,6 +1013,7 @@ impl App {
             Tick::Windows => {
                 self.windows();
                 self.look_around();
+                self.nudge_backdrop();
             }
             Tick::Passing => {
                 if let Some(p) = self.passing.take() {
@@ -1154,6 +1161,14 @@ impl App {
             Tick::Save => self.save(),
             Tick::Reread => self.reread(),
             Tick::Restyle => self.restyle(),
+            Tick::Backdrop => {
+                if matches!(self.grab, crate::input::Grab::None) {
+                    self.ask_backdrop();
+                }
+                if self.st.cfg.look.shadow_adaptive || self.st.cfg.look.adaptive_ink {
+                    self.after(Tick::Backdrop, 250);
+                }
+            }
             // Everything is built anew for another size, which would pull a slider from under the pointer.
             Tick::Settled if matches!(self.grab, crate::input::Grab::Slide(..)) => self.after(Tick::Settled, 300),
             Tick::Settled => {
@@ -1987,6 +2002,18 @@ impl App {
                 }
             }
             Msg::DesktopChanged => self.wallpaper(),
+            Msg::BackdropLuma(blocked, items) => {
+                self.luma_busy = false;
+                if blocked != self.st.dwm_saver {
+                    self.st.dwm_saver = blocked;
+                    self.restyle();
+                    self.wallpaper();
+                    return;
+                }
+                for s in &mut self.screens {
+                    s.apply_backdrop_luma(&self.st, self.motion, &items);
+                }
+            }
             Msg::Wallpapers(v) => {
                 st.wallpapers = v;
                 self.dirty |= topic::WALL;
@@ -2098,7 +2125,32 @@ impl App {
             let wall = self.walls.get(&s.m.id).filter(|_| want_wall);
             let _ = s.restyle(&self.st, self.motion, solid, global_wall, wall);
         }
+        self.ask_backdrop();
+        if self.st.cfg.look.shadow_adaptive || self.st.cfg.look.adaptive_ink {
+            if !self.waiting(Tick::Backdrop) {
+                self.after(Tick::Backdrop, 250);
+            }
+        } else {
+            self.cancel(Tick::Backdrop);
+        }
         self.dirty = topic::ALL;
+    }
+    pub(crate) fn nudge_backdrop(&mut self) {
+        if self.st.cfg.look.shadow_adaptive || self.st.cfg.look.adaptive_ink {
+            self.after(Tick::Backdrop, 45);
+        }
+    }
+    fn ask_backdrop(&mut self) {
+        let mut asks = vec![];
+        for s in &mut self.screens {
+            if let Some(a) = s.backdrop_asks(&self.st, self.motion) {
+                asks.push(a);
+            }
+        }
+        if !asks.is_empty() && !self.luma_busy {
+            self.luma_busy = true;
+            let _ = self.luma.send(asks);
+        }
     }
     pub fn wallpaper(&self) {
         let want_blur = self.needs_wallpaper_blur();

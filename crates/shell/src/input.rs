@@ -147,10 +147,16 @@ impl App {
                 }
             }
             Ev::Press(h, b, x, y) => self.press(h, b, x, y),
-            Ev::Release(h, b, x, y) => self.release(h, b, x, y),
+            Ev::Release(h, b, x, y) => {
+                self.release(h, b, x, y);
+                self.nudge_backdrop();
+            }
             // Letting go ourselves also reports this, perhaps after the next press.
             Ev::Lost if !win::captured() => self.let_go(),
-            Ev::Wheel(h, d, x, y) => self.wheel(h, d, x, y),
+            Ev::Wheel(h, d, x, y) => {
+                self.wheel(h, d, x, y);
+                self.nudge_backdrop();
+            }
             Ev::Touch(h, t, x, y) => self.touch(h, t, x, y),
             // Somebody else may use it as well.
             Ev::Keyboard(h, at) if self.keyboard == Some(h) => self.make_room(h, at),
@@ -965,6 +971,9 @@ impl App {
             Slide::Growth => self.set(|c| c.bar.growth = ((Bar::GROWTH_MIN + (Bar::GROWTH_MAX - Bar::GROWTH_MIN) * v) * 20.0).round() / 20.0),
             Slide::Recent => self.set(|c| c.bar.recent = (Bar::RECENT_MAX as f32 * v).round() as u8),
             Slide::Shadows => self.set(|c| c.look.shadows = (v * 20.0).round() * 5.0),
+            Slide::ShadowSpread => self.set(|c| c.look.shadow_spread = ((Look::SHADOW_SPREAD_MIN + (Look::SHADOW_SPREAD_MAX - Look::SHADOW_SPREAD_MIN) * v) / 5.0).round() * 5.0),
+            Slide::ShadowDrop => self.set(|c| c.look.shadow_drop = (v * Look::SHADOW_DROP_MAX / 5.0).round() * 5.0),
+            Slide::ShadowRing => self.set(|c| c.look.shadow_ring = (v * 20.0).round() * 5.0),
             Slide::Corners => self.set(|c| c.look.corners = (v * 20.0).round() * 5.0),
             Slide::Bounce => self.set(|c| c.look.bounce = (v * Look::BOUNCE_MAX / 5.0).round() * 5.0),
             Slide::IconSize => self.set(|c| c.bar.icon_size = (Bar::ICON_SIZE_MIN + (Bar::ICON_SIZE_MAX - Bar::ICON_SIZE_MIN) * v).round()),
